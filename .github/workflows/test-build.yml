@@ -1,0 +1,36 @@
+name: Сборка теста
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['test/**', '.github/workflows/test-build.yml']
+permissions:
+  contents: write
+concurrency: firmware
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Компилятор
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/arduino/arduino-cli/master/install.sh | BINDIR=$HOME/bin sh
+          URL=https://arduino.esp8266.com/stable/package_esp8266com_index.json
+          $HOME/bin/arduino-cli core update-index --additional-urls $URL
+          $HOME/bin/arduino-cli core install esp8266:esp8266@3.1.2 --additional-urls $URL
+      - name: Сборка
+        run: $HOME/bin/arduino-cli compile --warnings default --fqbn esp8266:esp8266:nodemcuv2:eesz=4M2M --output-dir out test/fen_test
+      - name: Публикация в ветку firmware
+        run: |
+          VER=$(sed -n 's/^#define FW_VER "\(.*\)"/\1/p' test/fen_test/fen_test.ino)
+          BIN=out/fen_test.ino.bin
+          grep -q 'FEN8858:ESP8266:OK' $BIN
+          mkdir -p pub/test
+          cp $BIN pub/test/fen_test.bin
+          echo "$VER $(md5sum $BIN | cut -d' ' -f1) $(stat -c%s $BIN)" | tee pub/test/version.txt
+          cd pub
+          git init -q -b firmware
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add . && git commit -qm "Тест $VER"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" firmware
