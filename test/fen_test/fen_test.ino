@@ -5,7 +5,7 @@
 // Кнопки на G: Средняя-D2 (GPIO4), Вниз-D3 (GPIO0), Вверх-D4 (GPIO2)
 // Вниз и Вверх при включении и сбросе не держать.
 //
-// Обычное включение: проверка кнопок.  Средняя зажата при включении: сервисный режим.
+// Обычное включение: пробный экран фена, кнопками меняются числа, ничего не греет.  Средняя зажата при включении: сервисный режим.
 // После заливки по USB один раз нажать RST на плате.
 // Нагрева, вентилятора и пищалки в этом скетче нет.
 
@@ -261,9 +261,8 @@ void center(int x, int w, int y, const char *s, bool on) {
   text(x + (w - text(0, 0, s, true, false)) / 2, y, s, on, true);
 }
 
-// Крупная надпись (вдвое больше) по центру
-void big(int y, const char *s) {
-  int x = 64 - text(0, 0, s, true, false);
+// Крупная надпись (вдвое больше)
+void big(int x, int y, const char *s) {
   while (*s) {
     int g = glyph(s);
     uint16_t a = pgm_read_word(&FPOS[g]), b = pgm_read_word(&FPOS[g + 1]);
@@ -274,8 +273,6 @@ void big(int y, const char *s) {
     x += 2;
   }
 }
-
-void invert(bool on) { uint8_t c = on ? 0xA7 : 0xA6; oledCmd(&c, 1); }
 
 void msg3(const char *a, const char *b, const char *c) {
   clr();
@@ -361,17 +358,6 @@ void cfgLoad() {
 }
 
 bool cfgSave() { cfg.sum = cfgSum(); EEPROM.put(0, cfg); return EEPROM.commit(); }
-
-// Отпечаток работающей прошивки: сменился, значит, фен обновился
-const int MD5_AT = 320;
-static_assert(sizeof(Cfg) <= MD5_AT, "Cfg");
-
-void md5Save(const char *m) {
-  char v[33] = "";
-  strlcpy(v, m, sizeof(v));
-  EEPROM.put(MD5_AT, v);
-  EEPROM.commit();
-}
 
 uint8_t nets() { uint8_t n = 0; while (n < 3 && cfg.ssid[n][0]) n++; return n; }
 
@@ -511,7 +497,6 @@ void hUpdated() {
     server.send(200, F("text/plain; charset=utf-8"), F("Готово, фен перезапускается. Если нужно, подключитесь к нему снова."));
     msg3("ГОТОВО", "записываю новую", "НЕ ВЫКЛЮЧАТЬ");
     delay(800);
-    md5Save("");
     server.stop();
     safeRestart();
   }
@@ -668,38 +653,11 @@ void githubMode() {
   Serial.printf_P(PSTR("Загружено, минимум памяти %u\n"), heapMin);
   snprintf(line, sizeof(line), "память %u", heapMin);
   msg3("ГОТОВО, записываю", "НЕ ВЫКЛЮЧАТЬ", line);
-  md5Save("");
   delay(2500);
   safeRestart();
 }
 
 // ---------------------------------------------------------------- меню и запуск
-void updatedScreen() {                      // мигает, пока не нажмут любую кнопку
-  clr();
-  big(-3, "ОБНОВЛЕНО");
-  center(0, 128, 20, "теперь версия " FW_VER, true);
-  show();
-  for (bool stop = false; !stop; delay(2)) {
-    invert(millis() / 400 & 1);
-    buttons();
-    for (uint8_t i = 0; i < 3; i++) if (evShort[i]) stop = true;
-  }
-  invert(false);
-  memset(cnt, 0, sizeof(cnt));
-}
-
-void splash() {                             // при каждом включении
-  for (int w = 0; w <= 128; w += 8) {
-    clr();
-    center(0, 128, -1, "ФЕН 8858", true);
-    big(7, FW_VER);
-    fill(0, 30, w, 2, true);
-    show();
-    delay(60);
-  }
-  delay(300);
-}
-
 void menuScreen(uint8_t sel) {
   static const char *const it[3] = { "Телефон", "GitHub", "Выход" };
   clr();
@@ -732,20 +690,57 @@ void serviceMode() {
   }
 }
 
+int temp = 250;                             // 100..450
+int fan = 5;                                // 1..10
+bool setFan = false;                        // что меняют Вниз и Вверх: обдув или температуру
+bool work = false;                          // только картинка, нагрева в тесте нет
+
 void testScreen() {
-  static const char *const nm[3] = { "ВНИЗ", "СРЕД", "ВВЕРХ" };
-  char t[8];
+  char t[24];
   clr();
-  for (uint8_t i = 0; i < 3; i++) {
-    int x = i * 37;
-    if (stable[i]) fill(x, 0, 35, 17, true);
-    else frame(x, 0, 35, 17);
-    center(x, 35, 2, nm[i], !stable[i]);
-    if (stable[i] && longSeen[i]) center(x, 35, 20, "ДОЛГО", true);
-    else { snprintf(t, sizeof(t), "%u", cnt[i]); center(x, 35, 20, t, true); }
+  snprintf(t, sizeof(t), "%d", temp);
+  big(8, -2, t);
+  frame(46, 2, 4, 4);                       // градус
+  if (!setFan) fill(0, 4, 3, 14, true);     // метка: меняется температура
+  else fill(56, 1, 3, 17, true);            // метка: меняется обдув
+  snprintf(t, sizeof(t), "обдув %d", fan);
+  put(64, -1, t);
+  for (int i = 0; i < 10; i++) {            // десять столбиков
+    int h = i < fan ? 2 + i * 6 / 9 : 1;
+    fill(64 + i * 6, 18 - h, 4, h, true);
   }
-  put(113, 2, FW_VER);
+  if (work) fill(0, 21, 108, 11, true);
+  center(0, 108, 20, work ? "РАБОТА (тест)" : "СТОП", !work);
+  put(113, 20, FW_VER);
   show();
+}
+
+// Вниз/Вверх: нажатие 1 шаг, удержание быстро. Средняя: коротко выбор, 1 с пуск/стоп
+bool controls() {
+  static uint16_t was[3];
+  static uint32_t rep = 0;
+  int t0 = temp, f0 = fan;
+  bool ch = false;
+  if (evShort[MID]) { setFan = !setFan; ch = true; }
+  if (evLong[MID]) { work = !work; ch = true; }
+  for (uint8_t i = 0; i < 3; i++) {
+    bool press = cnt[i] != was[i];
+    was[i] = cnt[i];
+    if (i == MID) continue;
+    int dir = i == UP ? 1 : -1;
+    if (press) {
+      rep = millis() + 500;
+      if (setFan) fan += dir; else temp += dir * 5;
+    } else if (stable[i] && (int32_t)(millis() - rep) >= 0) {
+      rep = millis() + 150;
+      if (setFan) fan += dir; else temp += dir * 10;
+    }
+  }
+  if (temp < 100) temp = 100;
+  if (temp > 450) temp = 450;
+  if (fan < 1) fan = 1;
+  if (fan > 10) fan = 10;
+  return ch || temp != t0 || fan != f0;
 }
 
 void setup() {
@@ -766,25 +761,11 @@ void setup() {
   WiFi.mode(WIFI_OFF);
   WiFi.forceSleepBegin();
   delay(1);
-  char was[33];
-  EEPROM.get(MD5_AT, was);
-  was[32] = 0;
-  String md5 = ESP.getSketchMD5();
-  if (md5 == was) splash();
-  else { md5Save(md5.c_str()); updatedScreen(); }
   testScreen();
 }
 
 void loop() {
-  static uint32_t t = 0;
-  static uint8_t prev = 255;
   buttons();
-  uint8_t now = 0;
-  for (uint8_t i = 0; i < 3; i++) {
-    if (stable[i]) now |= 1 << i;
-    if (stable[i] && longSeen[i]) now |= 8 << i;
-    if (evShort[i]) Serial.printf_P(PSTR("Кнопка %u, нажатий %u\n"), i, cnt[i]);
-  }
-  if (now != prev || millis() - t > 1000) { prev = now; t = millis(); testScreen(); }
+  if (controls()) testScreen();
   delay(1);
 }
