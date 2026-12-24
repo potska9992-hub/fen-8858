@@ -261,6 +261,22 @@ void center(int x, int w, int y, const char *s, bool on) {
   text(x + (w - text(0, 0, s, true, false)) / 2, y, s, on, true);
 }
 
+// Крупная надпись (вдвое больше) по центру
+void big(int y, const char *s) {
+  int x = 64 - text(0, 0, s, true, false);
+  while (*s) {
+    int g = glyph(s);
+    uint16_t a = pgm_read_word(&FPOS[g]), b = pgm_read_word(&FPOS[g + 1]);
+    for (; a < b; a++, x += 2) {
+      uint16_t col = pgm_read_word(&FCOL[a]);
+      for (int k = 0; k < 12; k++) if (col >> k & 1) fill(x, y + k * 2, 2, 2, true);
+    }
+    x += 2;
+  }
+}
+
+void invert(bool on) { uint8_t c = on ? 0xA7 : 0xA6; oledCmd(&c, 1); }
+
 void msg3(const char *a, const char *b, const char *c) {
   clr();
   put(0, -1, a); put(0, 10, b); put(0, 20, c);
@@ -345,6 +361,17 @@ void cfgLoad() {
 }
 
 bool cfgSave() { cfg.sum = cfgSum(); EEPROM.put(0, cfg); return EEPROM.commit(); }
+
+// Отпечаток работающей прошивки: сменился, значит, фен обновился
+const int MD5_AT = 320;
+static_assert(sizeof(Cfg) <= MD5_AT, "Cfg");
+
+void md5Save(const char *m) {
+  char v[33] = "";
+  strlcpy(v, m, sizeof(v));
+  EEPROM.put(MD5_AT, v);
+  EEPROM.commit();
+}
 
 uint8_t nets() { uint8_t n = 0; while (n < 3 && cfg.ssid[n][0]) n++; return n; }
 
@@ -484,6 +511,7 @@ void hUpdated() {
     server.send(200, F("text/plain; charset=utf-8"), F("Готово, фен перезапускается. Если нужно, подключитесь к нему снова."));
     msg3("ГОТОВО", "записываю новую", "НЕ ВЫКЛЮЧАТЬ");
     delay(800);
+    md5Save("");
     server.stop();
     safeRestart();
   }
@@ -640,11 +668,38 @@ void githubMode() {
   Serial.printf_P(PSTR("Загружено, минимум памяти %u\n"), heapMin);
   snprintf(line, sizeof(line), "память %u", heapMin);
   msg3("ГОТОВО, записываю", "НЕ ВЫКЛЮЧАТЬ", line);
+  md5Save("");
   delay(2500);
   safeRestart();
 }
 
 // ---------------------------------------------------------------- меню и запуск
+void updatedScreen() {                      // мигает, пока не нажмут любую кнопку
+  clr();
+  big(-3, "ОБНОВЛЕНО");
+  center(0, 128, 20, "теперь версия " FW_VER, true);
+  show();
+  for (bool stop = false; !stop; delay(2)) {
+    invert(millis() / 400 & 1);
+    buttons();
+    for (uint8_t i = 0; i < 3; i++) if (evShort[i]) stop = true;
+  }
+  invert(false);
+  memset(cnt, 0, sizeof(cnt));
+}
+
+void splash() {                             // при каждом включении
+  for (int w = 0; w <= 128; w += 8) {
+    clr();
+    center(0, 128, -1, "ФЕН 8858", true);
+    big(7, FW_VER);
+    fill(0, 30, w, 2, true);
+    show();
+    delay(60);
+  }
+  delay(300);
+}
+
 void menuScreen(uint8_t sel) {
   static const char *const it[3] = { "Телефон", "GitHub", "Выход" };
   clr();
@@ -711,6 +766,12 @@ void setup() {
   WiFi.mode(WIFI_OFF);
   WiFi.forceSleepBegin();
   delay(1);
+  char was[33];
+  EEPROM.get(MD5_AT, was);
+  was[32] = 0;
+  String md5 = ESP.getSketchMD5();
+  if (md5 == was) splash();
+  else { md5Save(md5.c_str()); updatedScreen(); }
   testScreen();
 }
 
