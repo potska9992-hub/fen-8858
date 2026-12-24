@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Фен 8858</title>
+<style>
+:root{--bg:#14171b;--card:#1f242a;--line:#343b44;--tx:#eef1f4;--mu:#a3adb8;--ac:#ff9a3c;--ok:#5fd08a;--er:#ff7b72;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:16px/1.4 system-ui,Roboto,sans-serif;padding-bottom:84px}
+main{max-width:520px;margin:0 auto;padding:12px 16px}
+header{max-width:520px;margin:0 auto;padding:14px 16px 0;display:flex;justify-content:space-between;align-items:baseline}
+h1{font-size:21px;margin:0}h2{font-size:17px;margin:0 0 6px}
+.mu{color:var(--mu);font-size:14px}p{margin:6px 0}
+.lock{max-width:520px;margin:10px auto 0;padding:0 16px}
+.lock div{border:1px solid var(--ok);color:var(--ok);border-radius:10px;padding:8px 12px;font-size:14px}
+section{display:none}section.on{display:block}
+.c{background:var(--card);border-radius:14px;padding:14px;margin-bottom:12px}
+.r{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:56px;border-top:1px solid var(--line)}
+.r:first-of-type{border-top:0}.r>span:first-child{flex:1;min-width:0}
+.big{font-size:64px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
+.v{font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+button{font:inherit;font-weight:600;color:var(--tx);background:#303842;border:0;border-radius:10px;min-height:46px;padding:0 14px;cursor:pointer}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--ac);outline-offset:2px}
+button.p{background:var(--ac);color:#1c1206}button.w{width:100%;margin-top:10px}button.d{background:none;border:1px solid var(--er);color:var(--er)}
+button:disabled{opacity:.45;cursor:default}
+.s{display:flex;align-items:center;gap:4px}.s button{width:44px;padding:0;font-size:21px}
+.s output{min-width:66px;text-align:center;font-weight:600;font-variant-numeric:tabular-nums}
+.k{display:flex;gap:8px;margin-top:8px}.k b{flex:1;text-align:center;border:1px solid var(--line);border-radius:10px;padding:10px 0;color:var(--mu);font-size:14px}
+.k b.on{border-color:var(--ok);color:var(--ok)}
+.seg{display:flex;gap:6px}.seg button{padding:0 12px}.seg .on{background:var(--ac);color:#1c1206}
+input[type=password],input[type=text]{width:100%;font:inherit;color:var(--tx);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:11px 12px;margin-top:6px}
+input[type=file]{width:100%;font-size:15px;color:var(--mu);padding:10px 0}
+input[type=file]::file-selector-button{font:inherit;font-weight:600;color:var(--tx);background:#303842;border:0;border-radius:10px;min-height:44px;padding:0 14px;margin-right:10px}
+.bar{height:14px;border-radius:7px;background:var(--bg);overflow:hidden;margin:12px 0 6px}.bar i{display:block;height:100%;width:0;background:var(--ac)}
+.f{display:grid;grid-template-columns:30px 1fr auto;align-items:center;gap:8px;min-height:54px;border-top:1px solid var(--line)}
+.f>button{width:30px;padding:0;background:none;font-size:17px}.f.on{color:var(--ac)}.f.on>button{color:var(--ac)}
+summary{font-size:17px;font-weight:600;min-height:32px;cursor:pointer}
+nav{position:fixed;left:0;right:0;bottom:0;background:#1a1f24;border-top:1px solid var(--line)}
+nav div{max-width:520px;margin:0 auto;display:flex}
+nav button{flex:1;background:none;border-radius:0;min-height:60px;padding:0 2px;font-size:13px;color:var(--mu);border-top:3px solid transparent}
+nav button.on{color:var(--ac);border-top-color:var(--ac)}
+#t{position:fixed;left:16px;right:16px;bottom:76px;max-width:488px;margin:0 auto;background:var(--tx);color:#14171b;border-radius:10px;padding:12px 14px;font-weight:600;display:none}
+.two{display:flex;gap:8px}.two button{flex:1}
+</style>
+</head>
+<body>
+<header><h1>Фен 8858</h1><span class="mu">версия 1.0</span></header>
+<div class="lock"><div>Нагрев заблокирован, пока включён Wi-Fi</div></div>
+<main>
+
+<section id="p0" class="on">
+ <div class="c"><div class="mu">Температура сейчас</div><div class="big"><span id="tc">27</span>°</div>
+  <div class="r" style="margin-top:12px"><span>Напряжение термопары</span><span class="v" id="uv">0,09 В</span></div>
+  <div class="r"><span>Термопара</span><span class="v" style="color:var(--ok)">исправна</span></div>
+  <div class="r"><span>Фен</span><span class="v" id="st">на стойке</span></div>
+  <div class="r"><span>Вентилятор</span><span class="v" id="fs">стоит</span></div></div>
+ <div class="c"><h2>Кнопки</h2><p class="mu">Нажмите кнопку на фене: она загорится здесь.</p><div class="k"><b id="b0">Вниз</b><b id="b1">Средняя</b><b id="b2">Вверх</b></div></div>
+ <div class="c"><h2>Проверка</h2><div class="two"><button data-m="Фен пискнул">Пищалка</button><button data-m="Экран залит белым на 2 секунды">Экран</button></div></div>
+ <div class="c"><h2>Последние ошибки</h2><p class="mu">Ошибок не было</p></div>
+</section>
+
+<section id="p1">
+ <div class="c"><h2>Температура</h2>
+  <div class="r"><span>Максимум</span><div class="s" data-k="450,5,300,450,°"></div></div>
+  <div class="r"><span>Шаг, коротко</span><div class="s" data-k="5,1,1,10,°"></div></div>
+  <div class="r"><span>Шаг, если держать</span><div class="s" data-k="10,5,5,50,°"></div></div>
+  <div class="r"><span>Аварийное отключение</span><span class="v">500°</span></div></div>
+ <div class="c"><h2>Обдув при высокой температуре</h2>
+  <div class="r"><span>Начиная с</span><div class="s" data-k="300,10,200,350,°"></div></div>
+  <div class="r"><span>Не ниже ступени</span><div class="s" data-k="5,1,3,10,"></div></div></div>
+ <div class="c"><h2>Остывание</h2>
+  <div class="r"><span>Остывать до</span><div class="s" data-k="60,5,45,90,°"></div></div>
+  <div class="r"><span>Гистерезис ±</span><div class="s" data-k="5,1,2,10,°"></div></div>
+  <div class="r"><span>Уйти в сон через</span><div class="s" data-k="3,1,1,15, мин"></div></div>
+  <div class="r"><span>Сигнал, если дольше</span><div class="s" data-k="3,1,2,10, мин"></div></div></div>
+ <div class="c"><h2>Звук</h2><div class="seg"><button>Тихо</button><button class="on">Средне</button><button>Громко</button></div></div>
+ <div class="c"><details><summary>Регулятор нагрева (ПИД)</summary><p class="mu">Менять, только если температура скачет или долго набирается.</p>
+  <div class="r"><span>P, сила</span><div class="s" data-k="2.0,0.1,0.1,20,"></div></div>
+  <div class="r"><span>I, дотягивание</span><div class="s" data-k="0.05,0.01,0,5,"></div></div>
+  <div class="r"><span>D, торможение</span><div class="s" data-k="1.0,0.1,0,50,"></div></div></details></div>
+ <button class="p w" data-m="Настройки сохранены">Сохранить настройки</button>
+ <div class="c" style="margin-top:22px"><h2>Калибровка температуры</h2><p class="mu">Делается на самом фене, без Wi-Fi: включить с зажатой средней кнопкой, пункт «Калибровка».</p>
+  <div class="r"><span>Сейчас</span><span class="v">заводская</span></div></div>
+ <div class="c"><h2>Копия настроек</h2><div class="two"><button data-m="Файл fen8858.json скачан">Скачать</button><button data-m="Выберите файл настроек">Загрузить</button></div>
+  <button class="d w" id="rst">Вернуть заводские</button></div>
+</section>
+
+<section id="p2">
+ <div class="c"><h2>Подстройка обдува</h2><p class="mu">Вилка вынута, питание от ЛБП 15 В. Мультиметр: плюс на контакт 3, минус на 8. Нажмите номер ступени и кнопками + и − получите нужные вольты.</p>
+ <div id="fl" style="margin-top:10px"></div></div>
+ <button class="w" id="fstop" disabled>Остановить вентилятор</button>
+ <button class="p w" data-m="Обдув сохранён">Сохранить обдув</button>
+</section>
+
+<section id="p3">
+ <div class="c"><h2>Сохранённые сети</h2><p class="mu">До 3 сетей. Нужны только для обновления с GitHub.</p><div id="nets"></div></div>
+ <div class="c"><h2>Добавить сеть</h2><p class="mu">Фен видит только сети 2,4 ГГц.</p>
+  <div id="scan"></div>
+  <div class="two" style="margin-top:8px"><button id="re">Искать снова</button><button id="man">Ввести имя</button></div>
+  <div id="hn" style="display:none"><label class="mu" for="nm" style="display:block;margin-top:12px">Имя сети</label><input id="nm" type="text" autocomplete="off" autocapitalize="off"></div>
+  <label class="mu" for="pw" style="display:block;margin-top:12px">Пароль. <b id="ns">Сеть не выбрана</b></label><input id="pw" type="password" autocomplete="off" autocapitalize="off">
+  <label class="r" style="border:0;cursor:pointer"><span>Показать пароль</span><input id="sp" type="checkbox" style="width:24px;height:24px;accent-color:var(--ac)"></label>
+  <details><summary style="font-size:15px">Где взять пароль в телефоне</summary><p class="mu">Android: настройки Wi-Fi, ваша сеть, «Поделиться». Пароль часто написан под QR-кодом.</p><p class="mu">iPhone: Настройки, Wi-Fi, значок i у сети, «Пароль».</p><p class="mu">Скопируйте и вставьте в поле выше.</p></details>
+  <button class="p w" id="add" disabled>Подключиться и сохранить</button></div>
+</section>
+
+<section id="p4">
+ <div class="c"><div class="r"><span>Установлена</span><span class="v">1.0</span></div><div class="r"><span>Собрана</span><span class="v">дата сборки</span></div><div class="r"><span>Свободно для обновления</span><span class="v">достаточно</span></div></div>
+ <div class="c"><h2>Обновить файлом</h2><p class="mu">Выберите файл .bin, скачанный с GitHub.</p><input type="file" accept=".bin" id="bin" aria-label="Файл прошивки">
+  <button class="p w" id="up">Загрузить в фен</button>
+  <div id="pr" style="display:none"><div class="bar"><i id="pb"></i></div><div class="v" id="pt"></div></div></div>
+ <div class="c"><h2>Обновить с GitHub</h2><p class="mu">Запускается на самом фене: включить с зажатой средней кнопкой, пункт «С GitHub». Телефон не нужен.</p></div>
+</section>
+</main>
+<div id="t" role="status"></div>
+<nav><div><button class="on">Состояние</button><button>Настройки</button><button>Обдув</button><button>Wi-Fi</button><button>Прошивка</button></div></nav>
+<script>
+// Макет: данные для примера. В прошивке их даст сам фен.
+const $=i=>document.getElementById(i),A=(q,e)=>[...(e||document).querySelectorAll(q)];
+let tt;function toast(m){$('t').textContent=m;$('t').style.display='block';clearTimeout(tt);tt=setTimeout(()=>$('t').style.display='none',2200)}
+function tab(n){A('section').forEach((s,i)=>s.classList.toggle('on',i==n));A('nav button').forEach((b,i)=>b.classList.toggle('on',i==n));scrollTo(0,0)}
+A('nav button').forEach((b,i)=>b.onclick=()=>tab(i));
+A('[data-m]').forEach(b=>b.onclick=()=>toast(b.dataset.m));
+function step(el,v,st,lo,hi,u,cb){const d=(String(st).split('.')[1]||'').length,o=document.createElement('output'),mk=(t,k,l)=>{const b=document.createElement('button');b.textContent=t;b.setAttribute('aria-label',l);b.onclick=()=>{v=Math.min(hi,Math.max(lo,+(v+k*st).toFixed(d)));sh();cb&&cb()};return b};
+ const sh=()=>o.textContent=v.toFixed(d).replace('.',',')+u;el.append(mk('−',-1,'меньше'),o,mk('+',1,'больше'));sh();return x=>{v=x;sh()}}
+const def=[];A('.s[data-k]').forEach(e=>{const[a,b,c,d,u]=e.dataset.k.split(',');const f=step(e,+a,+b,+c,+d,u||'');def.push(()=>f(+a))});
+A('.seg button').forEach(b=>b.onclick=()=>A('.seg button').forEach(x=>x.classList.toggle('on',x==b)));
+let rs=0;$('rst').onclick=e=>{if(!rs){rs=1;e.target.textContent='Нажмите ещё раз для сброса';setTimeout(()=>{rs=0;e.target.textContent='Вернуть заводские'},3000)}else{def.forEach(f=>f());toast('Заводские настройки возвращены')}};
+const V=['6,35','7,1','7,9','8,65','9,4','10,2','10,95','11,7','12,5','13,25'];let cur=-1;
+function fan(n){cur=n;A('.f').forEach((r,i)=>r.classList.toggle('on',i==n));$('fstop').disabled=n<0;$('fs').textContent=n<0?'стоит':'ступень '+(n+1)}
+V.forEach((v,i)=>{const r=document.createElement('div');r.className='f';const b=document.createElement('button');b.textContent=i+1;b.setAttribute('aria-label','Включить ступень '+(i+1));b.onclick=()=>fan(i);
+ const t=document.createElement('span');t.innerHTML='нужно <b>'+v+' В</b>';const s=document.createElement('div');s.className='s';step(s,+(6.8+i*1.15).toFixed(1),.1,2,25,' %',()=>cur!=i&&fan(i));r.append(b,t,s);$('fl').append(r)});
+$('fstop').onclick=()=>fan(-1);
+let nets=['Домашняя сеть'],sel='';
+function drawN(){$('nets').innerHTML='';nets.forEach((n,i)=>{const r=document.createElement('div');r.className='r';const a=document.createElement('span');a.textContent=n;const b=document.createElement('button');b.textContent='Удалить';b.onclick=()=>{nets.splice(i,1);drawN()};r.append(a,b);$('nets').append(r)});if(!nets.length)$('nets').innerHTML='<p class="mu">Пока ни одной</p>'}drawN();
+[['Гараж','сильный'],['Телефон','средний'],['Сеть соседа','слабый']].forEach(([n,l])=>{const r=document.createElement('div');r.className='r';r.innerHTML='<span>'+n+'<br><span class="mu">сигнал '+l+'</span></span>';const b=document.createElement('button');b.textContent='Выбрать';b.onclick=()=>{sel=n;$("ns").textContent="Сеть: "+n;$('add').disabled=false;$('pw').focus()};r.append(b);$('scan').append(r)});
+$('sp').onchange=e=>$('pw').type=e.target.checked?'text':'password';
+$('re').onclick=e=>{const b=e.target;b.disabled=true;b.textContent='Ищу…';setTimeout(()=>{b.disabled=false;b.textContent='Искать снова';toast('Найдено сетей: 3')},1500)};
+$('man').onclick=()=>{$('hn').style.display='block';$('nm').focus()};
+$('nm').oninput=e=>{sel=e.target.value.trim();$('ns').textContent=sel?'Сеть: '+sel:'Сеть не выбрана';$('add').disabled=!sel};
+$('add').onclick=()=>{if(nets.length>2)return toast('Уже 3 сети, удалите лишнюю');if(nets.includes(sel))return toast('Эта сеть уже сохранена');if($('pw').value.length<8)return toast('В пароле должно быть не меньше 8 символов');nets.push(sel);$('hn').style.display='none';$('nm').value='';drawN();$('pw').value='';$("ns").textContent="Сеть не выбрана";$('add').disabled=true;toast('Подключилось, сеть сохранена')};
+let up=0;$('up').onclick=()=>{if(up)return;up=1;$('up').disabled=true;$('pr').style.display='block';let p=0;const h=setInterval(()=>{p+=2;$('pb').style.width=Math.min(p,100)+'%';$('pt').textContent=p<100?'Загрузка '+p+' %':p<130?'Проверка и запись. НЕ ВЫКЛЮЧАТЬ':'Готово, фен перезапускается';if(p>=130){clearInterval(h);up=0;$('up').disabled=false}},80)};
+</script>
+</body>
+</html>
