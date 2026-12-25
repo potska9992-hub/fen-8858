@@ -524,7 +524,8 @@ void msgLoop() {
 
 // Перезапуск только с отпущенными кнопками: иначе ESP уйдёт в режим прошивки
 void restartLoop() {
-  for (uint8_t i = 0; i < 3; i++) if (digitalRead(BTN[i]) == LOW) tMode = millis();
+  // Ждём, пока отпустят Up и Down: с нажатыми модуль не загрузится. Setup держать можно
+  if (digitalRead(BTN[DN]) == LOW || digitalRead(BTN[UP]) == LOW) tMode = millis();
   if (millis() - tMode < 300) return;
   ESP.restart();
   go(M_HALT);
@@ -578,7 +579,7 @@ const PDef PDEF[P_N] = {
   { 450, 300, 450 },                        // максимум температуры
   { 300, 200, 350 },                        // с какой температуры обдув ограничен снизу
   { 5, 3, 10 },                             // и какой ступенью
-  { 60, 45, 90 }, { 5, 2, 10 },             // остывание и гистерезис
+  { 80, 45, 90 }, { 5, 2, 10 },             // остывание и гистерезис
   { 3, 1, 15 }, { 3, 2, 10 },               // сон и сигнал долгого остывания, минуты
   { 60, 5, 500 },                           // P: 0,01 % мощности на градус
   { 80, 0, 1000 },                          // I: 0,001 % на градус в секунду
@@ -604,13 +605,16 @@ void parLoad() {
   uint16_t v[P_N + 1];
   EEPROM.get(PAR_AT, v);
   parDef();
-  if (v[P_N] == sum16(v, P_N, 0x5A01) && parOk(v)) memcpy(par, v, sizeof(par));
+  bool old = v[P_N] == sum16(v, P_N, 0x5A01);             // запись, где остывали до 60
+  if ((!old && v[P_N] != sum16(v, P_N, 0x5A04)) || !parOk(v)) return;
+  if (old && v[P_COOLT] == 60) v[P_COOLT] = PDEF[P_COOLT].def;
+  memcpy(par, v, sizeof(par));
 }
 
 bool parSave() {
   uint16_t v[P_N + 1];
   memcpy(v, par, sizeof(par));
-  v[P_N] = sum16(v, P_N, 0x5A01);
+  v[P_N] = sum16(v, P_N, 0x5A04);
   EEPROM.put(PAR_AT, v);
   return EEPROM.commit();
 }
@@ -1694,6 +1698,8 @@ void menuLoop() {
 
 // ---------------------------------------------------------------- основной экран
 int countShown = 0;
+const uint32_t SVC_AT = 64, SVC_KEY = 0x5E881CE5;
+bool toService = false;                     // после перезагрузки сразу в сервис
 bool on = true;                             // включён кнопкой Setup
 bool waitStand = false;                     // включили в сеть, а фен не на стойке: сам не греет
 bool asleep = false, swallow = false;       // экран погашен; нажатие, которым разбудили, не считаем
@@ -1888,6 +1894,7 @@ void mainLoop() {
     setSave();
     if (asleep) { asleep = false; screenOn(true); }
     countShown = 0;
+    toService = false;
     go(M_COUNT);
     return;
   }
@@ -1916,22 +1923,33 @@ void mainLoop() {
   if (!asleep && (draw || millis() - tDraw > 300)) drawMain();
 }
 
-// Down + Up 1 с: отсчёт 5 с с писком каждую секунду и перезагрузка. Setup отменяет
+// Down + Up 1 с: отсчёт 5 с с писком каждую секунду и перезагрузка. Up или Down отменяет.
+// Setup нажали во время отсчёта: после загрузки откроется сервисное меню. Метка лежит
+// в памяти RTC, она переживает перезагрузку, но не отключение питания
 
 void countLoop() {
-  if (evShort[MID] || evLong[MID]) { drawMain(); go(M_MAIN); return; }
+  if (evShort[DN] || evShort[UP]) { drawMain(); go(M_MAIN); return; }
+  if (stable[MID] && !toService) { toService = true; countShown = -1; }
   int left = 5 - (int)((millis() - tMode) / 1000);
   if (left == countShown) return;
+  bool tick = countShown >= 0;
   countShown = left;
-  if (left <= 0) { msg3("ПЕРЕЗАГРУЗКА", "отпустите кнопки", ""); go(M_RESTART); return; }
+  if (left <= 0) {
+    uint32_t k = toService ? SVC_KEY : 0;
+    ESP.rtcUserMemoryWrite(SVC_AT, &k, 4);
+    msg3("ПЕРЕЗАГРУЗКА", toService ? "потом сервис" : "", "");
+    go(M_RESTART);
+    return;
+  }
   char t[12];
   snprintf(t, sizeof(t), "%d", left);
   clr();
   put(0, -1, "ПЕРЕЗАГРУЗКА");
-  put(0, 20, "Setup: отмена");
+  put(0, 10, toService ? "потом сервис" : "Setup: в сервис");
+  put(0, 20, "Up/Down: отмена");
   big(108, 2, t);
   show();
-  beep();
+  if (tick) beep();
 }
 
 void setup() {
@@ -1952,6 +1970,11 @@ void setup() {
   ftabLoad();
   tcalLoad();
   errLoad();
+  uint32_t k = 0;
+  ESP.rtcUserMemoryRead(SVC_AT, &k, 4);
+  toService = k == SVC_KEY;
+  k = 0;
+  ESP.rtcUserMemoryWrite(SVC_AT, &k, 4);
   WiFi.persistent(false);
   tAlive = millis();
   heatGuard.attach_ms(50, heatGuardCb);
@@ -1961,7 +1984,8 @@ void setup() {
 // Setup зажата при включении полсекунды: сервис, иначе работа
 void bootLoop() {
   if (millis() - tMode < 60) return;
-  if (stable[MID]) {
+  if (toService) { toService = false; serviceStart(); }
+  else if (stable[MID]) {
     if (millis() - tMode > 550) serviceStart();
   } else {
     WiFi.mode(WIFI_OFF);
