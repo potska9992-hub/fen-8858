@@ -7,7 +7,8 @@
 //
 // Обычное включение: пробный экран фена, кнопками меняются числа, ничего не греет.  Средняя зажата при включении: сервисный режим.
 // После заливки по USB один раз нажать RST на плате.
-// Нагрева, вентилятора и пищалки в этом скетче нет.
+// Пищалка: GPIO12. Нагрев (GPIO5) всегда выключен, вентилятора в этом скетче нет.
+// Задержек delay нет: все ожидания по millis, loop не стоит.
 
 #include <Wire.h>
 #include <EEPROM.h>
@@ -26,6 +27,7 @@
 const char MARK[] PROGMEM = "FEN8858:ESP8266:OK";
 
 const uint8_t PIN_SDA = 13, PIN_SCL = 14;
+const uint8_t PIN_BEEP = 12, PIN_HEAT = 5;
 const uint8_t BTN[3] = { 0, 4, 2 };          // Вниз, Средняя, Вверх
 enum { DN, MID, UP };
 
@@ -292,6 +294,18 @@ void bar(const char *title, int pct) {
   show();
 }
 
+// ---------------------------------------------------------------- режимы
+enum { M_BOOT, M_MAIN, M_RELEASE, M_MENU, M_PHONE, M_GITHUB, M_MSG, M_RESTART, M_HALT };
+uint8_t mode = M_BOOT;
+uint32_t tMode = 0;                         // когда вошли в режим
+uint32_t msgMs = 0;                         // сколько держать сообщение, 0 = до кнопки
+
+void go(uint8_t m) { mode = m; tMode = millis(); }
+
+// ---------------------------------------------------------------- пищалка
+// 2,5 кГц, 60 мс. Сигнал ведёт таймер, программа не ждёт; в конце на ножке 0
+void beep() { tone(PIN_BEEP, 2500, 60); }
+
 // ---------------------------------------------------------------- кнопки
 bool stable[3], raw_[3], longSeen[3];
 bool evShort[3], evLong[3];                 // события за этот проход
@@ -306,38 +320,35 @@ void buttons() {
     if (r != raw_[i]) { raw_[i] = r; tRaw[i] = now; }
     if (r != stable[i] && now - tRaw[i] >= 25) {
       stable[i] = r;
-      if (r) { tDown[i] = now; longSeen[i] = false; cnt[i]++; }
+      if (r) { tDown[i] = now; longSeen[i] = false; cnt[i]++; beep(); }
       else if (!longSeen[i]) evShort[i] = true;
     }
-    if (stable[i] && !longSeen[i] && now - tDown[i] >= 1000) { longSeen[i] = true; evLong[i] = true; }
+    if (stable[i] && !longSeen[i] && now - tDown[i] >= 1000) { longSeen[i] = true; evLong[i] = true; if (i == MID) beep(); }
   }
+}
+
+// Показать сообщение и перезапустить фен: через ms, а при ms = 0 по кнопке
+void msgRestart(const char *a, const char *b, const char *c, uint32_t ms) {
+  msg3(a, b, c);
+  msgMs = ms;
+  go(M_MSG);
+}
+
+void msgLoop() {
+  if (msgMs ? millis() - tMode >= msgMs : evShort[DN] || evShort[MID] || evShort[UP]) go(M_RESTART);
 }
 
 // Перезапуск только с отпущенными кнопками: иначе ESP уйдёт в режим прошивки
-void safeRestart() {
-  uint32_t t = millis();
-  while (millis() - t < 300) {
-    for (uint8_t i = 0; i < 3; i++) if (digitalRead(BTN[i]) == LOW) t = millis();
-    delay(5);
-  }
+void restartLoop() {
+  for (uint8_t i = 0; i < 3; i++) if (digitalRead(BTN[i]) == LOW) tMode = millis();
+  if (millis() - tMode < 300) return;
   ESP.restart();
-  delay(5000);
-}
-
-// Ждёт нажатия, возвращает номер кнопки
-uint8_t waitKey() {
-  for (;;) {
-    buttons();
-    for (uint8_t i = 0; i < 3; i++) if (evShort[i]) return i;
-    delay(2);
-  }
+  go(M_HALT);
 }
 
 void fail(const char *why, const char *more) {
   Serial.printf_P(PSTR("Ошибка: %s %s\n"), why, more);
-  msg3("ОШИБКА", why, more);
-  waitKey();
-  safeRestart();
+  msgRestart("ОШИБКА", why, more, 0);
 }
 
 // ---------------------------------------------------------------- сохранённые сети
@@ -495,23 +506,19 @@ void hUpload() {
 void hUpdated() {
   if (upOk) {
     server.send(200, F("text/plain; charset=utf-8"), F("Готово, фен перезапускается. Если нужно, подключитесь к нему снова."));
-    msg3("ГОТОВО", "записываю новую", "НЕ ВЫКЛЮЧАТЬ");
-    delay(800);
-    server.stop();
-    safeRestart();
+    msgRestart("ГОТОВО", "записываю новую", "НЕ ВЫКЛЮЧАТЬ", 1000);
+    return;
   }
   if (!upErr.length()) upErr = F("Файл не получен");
   server.send(500, F("text/plain; charset=utf-8"), upErr + F(". Старая версия осталась. Перезапускаю фен."));
-  msg3("НЕ ОБНОВИЛОСЬ", upErr.c_str(), "старая осталась");
-  delay(3500);
-  safeRestart();                            // начинаем заново с чистой памяти
+  msgRestart("НЕ ОБНОВИЛОСЬ", upErr.c_str(), "старая осталась", 3500);
 }
 
-void phoneMode() {
+void phoneStart() {
   WiFi.persistent(false);
   WiFi.setAutoReconnect(false);
   WiFi.mode(WIFI_AP_STA);
-  if (!WiFi.softAP(AP_NAME, AP_PASS)) fail("точка доступа", "не запустилась");
+  if (!WiFi.softAP(AP_NAME, AP_PASS)) { fail("точка доступа", "не запустилась"); return; }
   server.on("/", HTTP_GET, hRoot);
   server.on("/info", HTTP_GET, hInfo);
   server.on("/scan", HTTP_GET, hScan);
@@ -522,139 +529,162 @@ void phoneMode() {
   server.onNotFound([]() { server.send(404, F("text/plain"), F("404")); });
   server.begin();
   phoneScreen();
+  go(M_PHONE);
   Serial.printf_P(PSTR("Режим «Телефон», свободно памяти %u\n"), ESP.getFreeHeap());
+}
 
-  for (;;) {
-    server.handleClient();
-    buttons();
-    if (evLong[MID]) { msg3("ВЫХОД", "отпустите кнопку", ""); safeRestart(); }
-
-    if (upErr.length() && !upBusy) {        // загрузка сорвалась, ответить уже некому
-      msg3("НЕ ОБНОВИЛОСЬ", upErr.c_str(), "старая осталась");
-      delay(3500);
-      safeRestart();
-    }
-
-    if (addState == 1) {
-      if (addStart) {
-        if (millis() - addT > 400) {        // даём ответу уйти на телефон
-          addStart = false;
-          WiFi.scanDelete();
-          msg3("Подключаюсь", addS, "");
-          WiFi.begin(addS, addP);
-          addT = millis();
-        }
-      } else {
-        wl_status_t s = WiFi.status();
-        if (s == WL_CONNECTED) {
-          uint8_t i = 0, n = nets();
-          while (i < n && strcmp(cfg.ssid[i], addS)) i++;
-          if (i < 3) {
-            memcpy(cfg.ssid[i], addS, 33);
-            memcpy(cfg.pass[i], addP, 65);
-          }
-          addState = i < 3 && cfgSave() ? 2 : 4;
-        } else if (s == WL_WRONG_PASSWORD) addState = 3;
-        else if (millis() - addT > 20000) addState = 4;
-        if (addState != 1) { WiFi.disconnect(false); phoneScreen(); }
-      }
-    }
-    delay(1);
+void phoneLoop() {
+  server.handleClient();
+  if (mode != M_PHONE) return;              // обновление закончилось
+  if (evLong[MID]) { msg3("ВЫХОД", "отпустите кнопку", ""); go(M_RESTART); return; }
+  if (upErr.length() && !upBusy) {          // загрузка сорвалась, ответить уже некому
+    msgRestart("НЕ ОБНОВИЛОСЬ", upErr.c_str(), "старая осталась", 3500);
+    return;
   }
+  if (addState != 1) return;
+
+  if (addStart) {
+    if (millis() - addT < 400) return;      // даём ответу уйти на телефон
+    addStart = false;
+    WiFi.scanDelete();
+    msg3("Подключаюсь", addS, "");
+    WiFi.begin(addS, addP);
+    addT = millis();
+    return;
+  }
+  wl_status_t s = WiFi.status();
+  if (s == WL_CONNECTED) {
+    uint8_t i = 0, n = nets();
+    while (i < n && strcmp(cfg.ssid[i], addS)) i++;
+    if (i < 3) {
+      memcpy(cfg.ssid[i], addS, 33);
+      memcpy(cfg.pass[i], addP, 65);
+    }
+    addState = i < 3 && cfgSave() ? 2 : 4;
+  } else if (s == WL_WRONG_PASSWORD) addState = 3;
+  else if (millis() - addT > 20000) addState = 4;
+  if (addState != 1) { WiFi.disconnect(false); phoneScreen(); }
 }
 
 // ---------------------------------------------------------------- режим «GitHub»
-char dl[1024];
+enum { G_JOIN, G_WAIT, G_CHECK, G_ASK, G_OPEN, G_LOAD };
+uint8_t ghStep, ghNet;
+uint32_t ghT;                               // начало ожидания
+WiFiClientSecure *ghCl = nullptr;
+HTTPClient *ghHttp = nullptr;
+char ghVer[12], ghMd5[40], line[48];
+unsigned ghSize;
+uint32_t ghGot, heapMin;
+int ghPct;
+uint8_t dl[1024];
 
-void githubMode() {
-  if (!nets()) fail("нет сохранённых сетей", "добавьте с телефона");
+void githubStart() {
+  if (!nets()) { fail("нет сохранённых сетей", "добавьте с телефона"); return; }
   WiFi.persistent(false);
   WiFi.setAutoReconnect(false);
   WiFi.mode(WIFI_STA);
-  bool on = false;
-  for (uint8_t i = 0; i < nets() && !on; i++) {
-    msg3("Подключаюсь", cfg.ssid[i], "");
-    WiFi.begin(cfg.ssid[i], cfg.pass[i]);
-    uint32_t t = millis();
-    while (millis() - t < 15000 && !(on = WiFi.status() == WL_CONNECTED)) {
-      if (WiFi.status() == WL_WRONG_PASSWORD) break;
-      delay(50);
-    }
-    if (!on) WiFi.disconnect(false);
-  }
-  if (!on) fail("нет связи с Wi-Fi", "проверьте роутер");
+  ghNet = 0;
+  ghStep = G_JOIN;
+  go(M_GITHUB);
+}
 
-  msg3("Проверяю GitHub", WiFi.SSID().c_str(), "");
-  WiFiClientSecure client;
-  client.setInsecure();                     // тест: сертификат не проверяется, файл сверяем по MD5
-  if (client.probeMaxFragmentLength("raw.githubusercontent.com", 443, 1024)) client.setBufferSizes(1024, 1024);
-  char ver[12] = "", md5[40] = "", line[40];
-  unsigned size = 0;
-  int code;
-  uint32_t heapMin;
-  {
-    HTTPClient http;
-    http.setTimeout(15000);
-    if (!http.begin(client, F(GH_URL "version.txt"))) fail("GitHub", "адрес не принят");
-    code = http.GET();
-    heapMin = ESP.getFreeHeap();
-    if (code == 200) sscanf(http.getString().c_str(), "%11s %39s %u", ver, md5, &size);
-    http.end();
-  }
-  Serial.printf_P(PSTR("version.txt: код %d, версия %s, размер %u, память %u\n"), code, ver, size, heapMin);
+// Спросить version.txt. Само соединение с GitHub ведёт библиотека, оно занимает 1-3 с
+void ghCheck() {
+  ghCl = new WiFiClientSecure;
+  ghHttp = new HTTPClient;
+  ghCl->setInsecure();                      // тест: сертификат не проверяется, файл сверяем по MD5
+  if (ghCl->probeMaxFragmentLength("raw.githubusercontent.com", 443, 1024)) ghCl->setBufferSizes(1024, 1024);
+  ghVer[0] = ghMd5[0] = 0;
+  ghSize = 0;
+  ghHttp->setTimeout(15000);
+  if (!ghHttp->begin(*ghCl, F(GH_URL "version.txt"))) { fail("GitHub", "адрес не принят"); return; }
+  int code = ghHttp->GET();
+  heapMin = ESP.getFreeHeap();
+  if (code == 200) sscanf(ghHttp->getString().c_str(), "%11s %39s %u", ghVer, ghMd5, &ghSize);
+  ghHttp->end();
+  Serial.printf_P(PSTR("version.txt: код %d, версия %s, размер %u, память %u\n"), code, ghVer, ghSize, heapMin);
   snprintf(line, sizeof(line), "код %d, память %u", code, heapMin);
-  if (code == 404) fail("на GitHub пока", "нет прошивки");
-  if (code != 200) fail("GitHub не ответил", line);
-  if (strlen(md5) != 32 || size < 100000) fail("version.txt", "с ошибкой");
-  if (size > otaSpace()) fail("не хватает", "места");
+  if (code == 404) { fail("на GitHub пока", "нет прошивки"); return; }
+  if (code != 200) { fail("GitHub не ответил", line); return; }
+  if (strlen(ghMd5) != 32 || ghSize < 100000) { fail("version.txt", "с ошибкой"); return; }
+  if (ghSize > otaSpace()) { fail("не хватает", "места"); return; }
 
   char a[40], b[40];
-  snprintf(a, sizeof(a), "стоит %s, есть %s", FW_VER, ver);
+  snprintf(a, sizeof(a), "стоит %s, есть %s", FW_VER, ghVer);
   snprintf(b, sizeof(b), "память %u", heapMin);
-  msg3(a, strcmp(ver, FW_VER) ? "Средняя: обновить" : "Средняя: ещё раз", b);
-  if (waitKey() != MID) { msg3("ОТМЕНА", "", ""); delay(700); safeRestart(); }
+  msg3(a, strcmp(ghVer, FW_VER) ? "Средняя: обновить" : "Средняя: ещё раз", b);
+  ghStep = G_ASK;
+}
 
-  bar("Загрузка", 0);
-  HTTPClient http;
-  http.setTimeout(15000);
-  if (!http.begin(client, F(GH_URL "fen_test.bin"))) fail("GitHub", "адрес не принят");
-  code = http.GET();
-  if (code != 200) { snprintf(line, sizeof(line), "код %d", code); fail("файл не отдали", line); }
-  if (http.getSize() != (int)size) fail("размер файла", "не совпал");
-  if (!Update.begin(size, U_FLASH)) fail("запись", Update.getErrorString().c_str());
-  Update.setMD5(md5);
+void ghOpen() {
+  if (!ghHttp->begin(*ghCl, F(GH_URL "fen_test.bin"))) { fail("GitHub", "адрес не принят"); return; }
+  int code = ghHttp->GET();
+  if (code != 200) { snprintf(line, sizeof(line), "код %d", code); fail("файл не отдали", line); return; }
+  if (ghHttp->getSize() != (int)ghSize) { fail("размер файла", "не совпал"); return; }
+  if (!Update.begin(ghSize, U_FLASH)) { fail("запись", Update.getErrorString().c_str()); return; }
+  Update.setMD5(ghMd5);
   markPos = 0; markOk = false;
-  WiFiClient *st = http.getStreamPtr();
-  uint32_t got = 0, t = millis();
-  int last = 0;
-  while (got < size) {
-    int n = st->available();
-    if (n > 0) {
-      if (n > (int)sizeof(dl)) n = sizeof(dl);
-      if (n > (int)(size - got)) n = size - got;
-      n = st->read((uint8_t *)dl, n);
-      if (n <= 0) continue;
-      markScan((uint8_t *)dl, n);
-      if (Update.write((uint8_t *)dl, n) != (size_t)n) fail("запись", Update.getErrorString().c_str());
-      got += n;
-      t = millis();
-      if (ESP.getFreeHeap() < heapMin) heapMin = ESP.getFreeHeap();
-      int p = (uint64_t)got * 100 / size;
-      if (p / 2 != last / 2) { last = p; bar("Загрузка", p); }
-    } else {
-      if (!http.connected() || millis() - t > 15000) fail("связь оборвалась", "старая осталась");
-      delay(1);
-    }
-    yield();
+  ghGot = 0; ghPct = 0;
+  ghT = millis();
+  ghStep = G_LOAD;
+}
+
+// Один кусок файла за проход
+void ghLoad() {
+  WiFiClient *st = ghHttp->getStreamPtr();
+  int n = st ? st->available() : 0;
+  if (n <= 0) {
+    if (!ghHttp->connected() || millis() - ghT > 15000) fail("связь оборвалась", "старая осталась");
+    return;
   }
-  if (!markOk) fail("это не прошивка", "фена 8858");
-  if (!Update.end()) fail("проверка файла", Update.getErrorString().c_str());
-  http.end();
+  if (n > (int)sizeof(dl)) n = sizeof(dl);
+  if (n > (int)(ghSize - ghGot)) n = ghSize - ghGot;
+  n = st->read(dl, n);
+  if (n <= 0) return;
+  ghT = millis();
+  markScan(dl, n);
+  if (Update.write(dl, n) != (size_t)n) { fail("запись", Update.getErrorString().c_str()); return; }
+  ghGot += n;
+  if (ESP.getFreeHeap() < heapMin) heapMin = ESP.getFreeHeap();
+  int p = (uint64_t)ghGot * 100 / ghSize;
+  if (p / 2 != ghPct / 2) { ghPct = p; bar("Загрузка", p); }
+  if (ghGot < ghSize) return;
+
+  if (!markOk) { fail("это не прошивка", "фена 8858"); return; }
+  if (!Update.end()) { fail("проверка файла", Update.getErrorString().c_str()); return; }
+  ghHttp->end();
   Serial.printf_P(PSTR("Загружено, минимум памяти %u\n"), heapMin);
   snprintf(line, sizeof(line), "память %u", heapMin);
-  msg3("ГОТОВО, записываю", "НЕ ВЫКЛЮЧАТЬ", line);
-  delay(2500);
-  safeRestart();
+  msgRestart("ГОТОВО, записываю", "НЕ ВЫКЛЮЧАТЬ", line, 2500);
+}
+
+void githubLoop() {
+  switch (ghStep) {
+    case G_JOIN:
+      if (ghNet >= nets()) { fail("нет связи с Wi-Fi", "проверьте роутер"); return; }
+      msg3("Подключаюсь", cfg.ssid[ghNet], "");
+      WiFi.begin(cfg.ssid[ghNet], cfg.pass[ghNet]);
+      ghT = millis();
+      ghStep = G_WAIT;
+      break;
+    case G_WAIT:
+      if (WiFi.status() == WL_CONNECTED) {
+        msg3("Проверяю GitHub", cfg.ssid[ghNet], "");
+        ghStep = G_CHECK;
+      } else if (WiFi.status() == WL_WRONG_PASSWORD || millis() - ghT > 15000) {
+        WiFi.disconnect(false);
+        ghNet++;
+        ghStep = G_JOIN;
+      }
+      break;
+    case G_CHECK: ghCheck(); break;
+    case G_ASK:
+      if (evShort[MID]) { bar("Загрузка", 0); ghStep = G_OPEN; }
+      else if (evShort[DN] || evShort[UP]) msgRestart("ОТМЕНА", "", "", 700);
+      break;
+    case G_OPEN: ghOpen(); break;
+    case G_LOAD: ghLoad(); break;
+  }
 }
 
 // ---------------------------------------------------------------- меню и запуск
@@ -670,24 +700,28 @@ void menuScreen(uint8_t sel) {
   show();
 }
 
-void serviceMode() {
-  msg3("СЕРВИС", "отпустите кнопку", "");
-  while (digitalRead(BTN[MID]) == LOW) delay(5);
-  delay(100);
+uint8_t menuSel = 0;
+
+void serviceStart() {
   if (((GPI >> 16) & 0xF) == 1) {           // после заливки по USB нужен ручной сброс
     msg3("После заливки по USB", "нажмите RST на плате", "и войдите снова");
-    for (;;) delay(100);
+    go(M_HALT);
+    return;
   }
-  uint8_t sel = 0;
-  for (;;) {
-    menuScreen(sel);
-    uint8_t k = waitKey();
-    if (k == DN) sel = (sel + 1) % 3;
-    else if (k == UP) sel = (sel + 2) % 3;
-    else if (sel == 0) phoneMode();
-    else if (sel == 1) githubMode();
-    else safeRestart();
-  }
+  msg3("СЕРВИС", "отпустите кнопку", "");
+  go(M_RELEASE);
+}
+
+void menuLoop() {
+  if (evShort[DN]) menuSel = (menuSel + 1) % 3;
+  else if (evShort[UP]) menuSel = (menuSel + 2) % 3;
+  else if (evShort[MID]) {
+    if (menuSel == 0) phoneStart();
+    else if (menuSel == 1) githubStart();
+    else go(M_RESTART);
+    return;
+  } else return;
+  menuScreen(menuSel);
 }
 
 int temp = 250;                             // 100..450
@@ -744,6 +778,10 @@ bool controls() {
 }
 
 void setup() {
+  digitalWrite(PIN_HEAT, LOW);              // нагрев выключен всегда
+  pinMode(PIN_HEAT, OUTPUT);
+  digitalWrite(PIN_BEEP, LOW);
+  pinMode(PIN_BEEP, OUTPUT);
   for (uint8_t i = 0; i < 3; i++) pinMode(BTN[i], INPUT_PULLUP);
   Serial.begin(115200);
   Serial.printf_P(PSTR("\n\nФен 8858, тест %s, метка %s\n"), FW_VER, String(FPSTR(MARK)).c_str());
@@ -751,21 +789,32 @@ void setup() {
                   ESP.getFlashChipRealSize(), ESP.getSketchSize(), otaSpace());
   oledInit();
   cfgLoad();
-  delay(50);
-  uint32_t t = millis();
-  while (digitalRead(BTN[MID]) == LOW) {    // средняя зажата полсекунды: сервис
-    if (millis() - t > 500) serviceMode();
-    delay(5);
-  }
   WiFi.persistent(false);
-  WiFi.mode(WIFI_OFF);
-  WiFi.forceSleepBegin();
-  delay(1);
-  testScreen();
+  go(M_BOOT);
+}
+
+// Средняя зажата при включении полсекунды: сервис, иначе пробный экран
+void bootLoop() {
+  if (millis() - tMode < 60) return;
+  if (stable[MID]) {
+    if (millis() - tMode > 550) serviceStart();
+  } else {
+    WiFi.mode(WIFI_OFF);
+    testScreen();
+    go(M_MAIN);
+  }
 }
 
 void loop() {
   buttons();
-  if (controls()) testScreen();
-  delay(1);
+  switch (mode) {
+    case M_BOOT: bootLoop(); break;
+    case M_MAIN: if (controls()) testScreen(); break;
+    case M_RELEASE: if (!stable[MID]) { menuScreen(menuSel); go(M_MENU); } break;
+    case M_MENU: menuLoop(); break;
+    case M_PHONE: phoneLoop(); break;
+    case M_GITHUB: githubLoop(); break;
+    case M_MSG: msgLoop(); break;
+    case M_RESTART: restartLoop(); break;
+  }
 }
