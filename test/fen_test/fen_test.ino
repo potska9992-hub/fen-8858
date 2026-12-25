@@ -17,6 +17,11 @@
 #include <ESP8266HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <Updater.h>
+extern "C" {
+#include "user_interface.h"
+}
+
+ADC_MODE(ADC_VCC);                          // замер питания ESP; ножка ADC должна висеть в воздухе
 
 #define FW_VER "0.2"
 #define AP_NAME "FEN-8858"
@@ -307,7 +312,20 @@ void go(uint8_t m) { mode = m; tMode = millis(); }
 // Функцию tone не используем: она подстраивает период на ходу. В конце на ножке 0
 volatile uint32_t beepLeft = 0;             // сколько полупериодов осталось
 
+// Замеры писка: что на самом деле происходит с тактом, ножкой и питанием
+volatile uint32_t beepN = 0, beepHi = 0, rtc0, rtc1, cyc0, cyc1;
+uint32_t rtcCal = 0;                        // период RTC-генератора при включении, мкс * 4096
+uint32_t mHz = 0, mCpu = 0, mNum = 0;       // частота, такт CPU, номер писка
+uint32_t mHigh = 0, mWant = 0, mVcc = 0, vccNow = 0;
+bool mWait = false;
+
 void IRAM_ATTR beepIsr() {
+  uint32_t c, r = READ_PERI_REG(0x6000071C); // счётчик RTC, не зависит от кварца
+  __asm__ __volatile__("rsr %0,ccount" : "=a"(c));
+  if (beepLeft == beepN) { rtc0 = r; cyc0 = c; }
+  rtc1 = r;
+  cyc1 = c;
+  if ((beepLeft & 1) && (GPI & (1 << 12))) beepHi = beepHi + 1;
   if (beepLeft) beepLeft = beepLeft - 1;
   if (beepLeft & 1) GPOS = 1 << 12;         // PIN_BEEP
   else GPOC = 1 << 12;
@@ -316,11 +334,35 @@ void IRAM_ATTR beepIsr() {
 
 void beepMs(uint32_t ms) {
   timer1_disable();
-  GPOC = 1 << PIN_BEEP;
-  beepLeft = ms * 5;                        // 5 полупериодов по 200 мкс в 1 мс
+  digitalWrite(PIN_BEEP, LOW);
+  pinMode(PIN_BEEP, OUTPUT);                // ножку и таймер каждый раз настраиваем заново
+  timer1_isr_init();
+  beepN = beepLeft = ms * 5;                // 5 полупериодов по 200 мкс в 1 мс
+  beepHi = 0;
+  vccNow = 0;
+  mWait = true;
   timer1_attachInterrupt(beepIsr);
   timer1_enable(TIM_DIV16, TIM_EDGE, TIM_LOOP);
   timer1_write(1000);                       // 80 МГц / 16 = 5 МГц, 1000 тактов = 200 мкс
+}
+
+// true, когда писк закончился и замер готов
+bool beepMeasured() {
+  if (!mWait) return false;
+  uint32_t left = beepLeft;
+  if (left) {
+    if (!vccNow && left < beepN / 2) vccNow = ESP.getVcc();   // питание прямо во время писка
+    return false;
+  }
+  mWait = false;
+  mNum++;
+  mHigh = beepHi;
+  mWant = beepN / 2;
+  mVcc = vccNow;
+  uint32_t us = (uint64_t)(rtc1 - rtc0) * rtcCal >> 12;
+  mHz = us ? (uint64_t)(beepN - 1) * 500000 / us : 0;
+  mCpu = us ? (cyc1 - cyc0) / us : 0;
+  return true;
 }
 
 void beep() { beepMs(60); }
@@ -356,7 +398,6 @@ bool standChanged() {
   if ((digitalRead(PIN_STAND) == HIGH) == inHand) { t = millis(); return false; }
   if (millis() - t < 50) return false;
   inHand = !inHand;
-  Serial.println(inHand ? F("В руке") : F("На стойке"));
   return true;
 }
 
@@ -763,23 +804,21 @@ bool setFan = false;                        // что меняют Вниз и �
 bool work = false;                          // только картинка, нагрева в тесте нет
 
 void testScreen() {
-  char t[24];
+  char t[40];
   clr();
-  snprintf(t, sizeof(t), "%d", temp);
-  big(8, -2, t);
-  frame(46, 2, 4, 4);                       // градус
-  if (!setFan) fill(0, 4, 3, 14, true);     // метка: меняется температура
-  else fill(56, 1, 3, 17, true);            // метка: меняется обдув
-  snprintf(t, sizeof(t), "обдув %d", fan);
-  put(64, -1, t);
-  for (int i = 0; i < 10; i++) {            // десять столбиков
-    int h = i < fan ? 2 + i * 6 / 9 : 1;
-    fill(64 + i * 6, 18 - h, 4, h, true);
-  }
-  if (work) fill(0, 21, 45, 11, true);
-  center(0, 45, 20, work ? "РАБОТА" : "СТОП", !work);
-  center(48, 63, 20, inHand ? "В РУКЕ" : "НА СТОЙКЕ", true);
-  put(113, 20, FW_VER);
+  snprintf(t, sizeof(t), "%u Гц", mHz);
+  put(0, -1, t);
+  snprintf(t, sizeof(t), "CPU %u", mCpu);
+  put(48, -1, t);
+  snprintf(t, sizeof(t), "N%u", mNum);
+  put(98, -1, t);
+  snprintf(t, sizeof(t), "ножка %u/%u", mHigh, mWant);
+  put(0, 10, t);
+  snprintf(t, sizeof(t), "%u.%02u В", mVcc / 1000, mVcc % 1000 / 10);
+  put(88, 10, t);
+  put(0, 20, inHand ? "В РУКЕ" : "НА СТОЙКЕ");
+  snprintf(t, sizeof(t), setFan ? "%d *%d" : "*%d %d", temp, fan);
+  put(80, 20, t);
   show();
 }
 
@@ -846,6 +885,7 @@ void setup() {
   Serial.printf_P(PSTR("\n\nФен 8858, тест %s, метка %s\n"), FW_VER, String(FPSTR(MARK)).c_str());
   Serial.printf_P(PSTR("Флеш %u, прошивка %u, место для обновления %u\n"),
                   ESP.getFlashChipRealSize(), ESP.getSketchSize(), otaSpace());
+  rtcCal = system_rtc_clock_cali_proc();
   beepMs(200);                              // фен включён
   oledInit();
   cfgLoad();
@@ -878,7 +918,8 @@ void loop() {
       }
       bool st = standChanged();
       if (st) beep();
-      if (controls() || st) testScreen();
+      bool m = beepMeasured();
+      if (controls() || st || m) testScreen();
       break;
     }
     case M_RELEASE: if (!stable[MID]) { menuScreen(menuSel); go(M_MENU); } break;
