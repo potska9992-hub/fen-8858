@@ -339,10 +339,11 @@ uint32_t fanBuf[FAN_WORDS * FAN_PERIODS];
 struct FanDma { uint32_t ctrl; uint32_t *buf; FanDma *next; } fanDma;
 // Длина импульса, биты по 0,2 мкс: от 14 до 34,8 мкс, как на родной плате (6,8-17 %)
 const uint8_t FAN_BITS[11] = { 0, 70, 82, 93, 105, 116, 128, 139, 151, 162, 174 };
-// Плавный пуск: параллельно вентилятору стоит 470 мкФ, пустой он почти короткое замыкание.
-// Начинаем с импульса 0,2 мкс, до 2,4 мкс прибавляем медленно, дальше быстрее
+// Разгон 2,5 с при каждом включении вентилятора, с любой ступенью: параллельно ему стоит
+// 470 мкФ, пустой он почти короткое замыкание. Импульс растёт от 0,2 мкс по квадрату времени
+const uint32_t FAN_RAMP = 2500;
 int fanNow = -1;                            // длина импульса сейчас, биты; -1 = ещё не настроен
-uint32_t tFan = 0;
+uint32_t tFan = 0, tFanOn = 0;              // последний шаг и начало разгона
 
 void fanFill(int bits) {
   for (int i = 0; i < FAN_WORDS * FAN_PERIODS; i++) {
@@ -392,7 +393,7 @@ void fanStart() {
 // Вызывать на каждом проходе loop: ведёт длину импульса к нужной ступени
 void fanSet(int level) {
   int want = FAN_BITS[level];
-  if (want == fanNow) return;
+  if (want == 0 && fanNow == 0) return;
   if (want == 0) {                          // стоп сразу: ножка снова обычная и в нуле
     digitalWrite(PIN_FAN, LOW);
     pinMode(PIN_FAN, OUTPUT);
@@ -406,16 +407,19 @@ void fanSet(int level) {
     fanFill(fanNow);
     if (!started) { fanStart(); started = true; }
     pinMode(PIN_FAN, FUNCTION_1);           // выход данных I2S
-    tFan = millis();
+    tFan = tFanOn = millis();
     return;
   }
-  if (want < fanNow) fanNow = want;         // убавить можно сразу
-  else {
-    if (millis() - tFan < (fanNow < 12 ? 40 : 10)) return;
+  uint32_t t = millis() - tFanOn;
+  int bits;
+  if (t < FAN_RAMP) bits = 1 + (want - 1) * (t * t / 1000) / (FAN_RAMP * FAN_RAMP / 1000);
+  else {                                    // уже крутится: прибавляем плавно, убавляем сразу
+    if (want > fanNow && millis() - tFan < 10) return;
     tFan = millis();
-    fanNow += fanNow < 12 ? 1 : 2;
-    if (fanNow > want) fanNow = want;
+    bits = want > fanNow + 2 ? fanNow + 2 : want;
   }
+  if (bits == fanNow) return;
+  fanNow = bits;
   fanFill(fanNow);
 }
 
@@ -833,6 +837,32 @@ void menuLoop() {
 int temp = 250;                             // 100..450
 int fan = 1;                                // 1..10
 bool setFan = false;                        // что меняют Down и Up: обдув или температуру
+// Температура и обдув хранятся во флеше, отдельно от сетей. Пишем через 2 с после
+// последнего нажатия, а не на каждый шаг: так флеш почти не изнашивается
+const int SET_AT = 320;
+static_assert(sizeof(Cfg) <= SET_AT, "Cfg");
+int savedTemp = 0, savedFan = 0;            // что лежит во флеше
+uint32_t tSet = 0;                          // последнее изменение
+
+void setLoad() {
+  uint8_t v[4];
+  EEPROM.get(SET_AT, v);
+  int t = v[1] * 5, f = v[2];
+  if (v[0] == 0xA5 && v[3] == (uint8_t)(v[0] ^ v[1] ^ v[2] ^ 0x3C) && t >= 100 && t <= 450 && f >= 1 && f <= 10) {
+    temp = savedTemp = t;
+    fan = savedFan = f;
+  }
+}
+
+void setSave() {
+  if (temp == savedTemp && fan == savedFan) return;
+  uint8_t v[4] = { 0xA5, (uint8_t)(temp / 5), (uint8_t)fan, 0 };
+  v[3] = v[0] ^ v[1] ^ v[2] ^ 0x3C;
+  EEPROM.put(SET_AT, v);
+  if (EEPROM.commit()) { savedTemp = temp; savedFan = fan; }
+  else tSet = millis();                     // не записалось: повторим через 2 с
+}
+
 bool work = true;                           // фен включён (Setup 1 с); дует, когда снят со стойки
 
 void testScreen() {
@@ -887,7 +917,9 @@ bool controls() {
   if (temp > 450) temp = 450;
   if (fan < 1) fan = 1;
   if (fan > 10) fan = 10;
-  return ch || temp != t0 || fan != f0;
+  if (temp != t0 || fan != f0) { ch = true; tSet = millis(); }
+  if (evLong[MID] || (!stable[DN] && !stable[UP] && millis() - tSet > 2000)) setSave();
+  return ch;
 }
 
 // Down + Up 1 с: отсчёт 5 с с писком каждую секунду и перезагрузка. Setup отменяет
@@ -924,6 +956,7 @@ void setup() {
   tone(PIN_BEEP, 2500, 200);                              // фен включён
   oledInit();
   cfgLoad();
+  setLoad();
   WiFi.persistent(false);
   go(M_BOOT);
 }
@@ -948,6 +981,7 @@ void loop() {
     case M_MAIN: {
       if ((evLong[DN] && longSeen[UP] && stable[UP]) || (evLong[UP] && longSeen[DN] && stable[DN])) {
         countShown = 0;
+        setSave();
         go(M_COUNT);
         break;
       }
