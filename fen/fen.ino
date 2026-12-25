@@ -364,7 +364,7 @@ void bar(const char *title, int pct) {
 }
 
 // ---------------------------------------------------------------- режимы
-enum { M_BOOT, M_MAIN, M_RELEASE, M_MENU, M_PHONE, M_GITHUB, M_MSG, M_COUNT, M_FMENU, M_FVIEW, M_FAN, M_TMENU, M_TVIEW, M_TCAL, M_TPID, M_TDEF, M_RESTART, M_HALT };
+enum { M_BOOT, M_MAIN, M_RELEASE, M_MENU, M_PHONE, M_GITHUB, M_MSG, M_COUNT, M_FMENU, M_FVIEW, M_FAN, M_TMENU, M_TVIEW, M_TCAL, M_TPID, M_TDEF, M_TCOOL, M_RESTART, M_HALT };
 uint8_t mode = M_BOOT;
 uint32_t tMode = 0;                         // когда вошли в режим
 uint32_t msgMs = 0;                         // сколько держать сообщение, 0 = до кнопки
@@ -579,7 +579,7 @@ const PDef PDEF[P_N] = {
   { 450, 300, 450 },                        // максимум температуры
   { 300, 200, 350 },                        // с какой температуры обдув ограничен снизу
   { 5, 3, 10 },                             // и какой ступенью
-  { 80, 45, 90 }, { 5, 2, 10 },             // остывание и гистерезис
+  { 80, 45, 100 }, { 5, 2, 10 },             // остывание и гистерезис
   { 3, 1, 15 }, { 3, 2, 10 },               // сон и сигнал долгого остывания, минуты
   { 60, 5, 500 },                           // P: 0,01 % мощности на градус
   { 80, 0, 1000 },                          // I: 0,001 % на градус в секунду
@@ -1402,15 +1402,17 @@ float tcAvg = 0;                            // среднее напряжени
 uint16_t tcPts[8];
 
 void tmenuScreen() {
-  static const char *const it[5] = { "Калибровка", "ПИД", "Просмотр", "Заводская", "Назад" };
-  uint8_t top = tmSel < 2 ? 0 : tmSel > 3 ? 2 : tmSel - 1;
+  static const char *const it[6] = { "Калибровка", "ПИД", "Остывание", "Просмотр", "Заводская", "Назад" };
+  uint8_t top = tmSel < 2 ? 0 : tmSel > 4 ? 3 : tmSel - 1;
   clr();
   for (uint8_t i = 0; i < 3; i++) {
     if (top + i == tmSel) fill(0, i * 11, 72, 10, true);
     text(4, i * 11 - 1, it[top + i], top + i != tmSel, true);
   }
   put(78, -1, "Темпер.");
-  put(78, 10, tcalOwn ? "своя" : "заводск.");
+  char t[12];
+  snprintf(t, sizeof(t), "до %u°", par[P_COOLT]);
+  put(78, 10, tmSel == 2 ? t : tcalOwn ? "своя" : "заводск.");
   show();
 }
 
@@ -1585,7 +1587,7 @@ void pidLoop() {
 
   if (tcNew && heating) {
     float o = tcT - pdT;
-    if (o * pdDir >= 0) pdHit = true;
+    if (o * pdDir >= -0.5f) pdHit = true;
     if (pdHit && fabsf(o) > fabsf(pdOver)) pdOver = o;     // наибольшее отклонение со знаком
   }
 
@@ -1643,7 +1645,7 @@ void tdefLoop() {
   if (evShort[DN]) dfSel = (dfSel + 1) % 3;
   else if (evShort[UP]) dfSel = (dfSel + 2) % 3;
   else if (evShort[MID]) {
-    if (dfSel == 2) { tmenuStart(3); return; }
+    if (dfSel == 2) { tmenuStart(4); return; }
     if (dfSel == 0) {
       if (!tcalSave(nullptr)) { fail("калибровка", "не записалась"); return; }
     } else {
@@ -1655,14 +1657,55 @@ void tdefLoop() {
   tdefScreen(note);
 }
 
+// ---------------------------------------------------------------- до какой температуры остывать
+int clVal = 80;
+
+void tcoolScreen() {
+  char t[40];
+  clr();
+  put(0, -1, "Остывать до");
+  snprintf(t, sizeof(t), "%d°", clVal);
+  big(84, 0, t);
+  snprintf(t, sizeof(t), "сейчас %d°", (int)(tcT + 0.5f));
+  put(0, 10, t);
+  put(0, 20, "Setup: записать");
+  show();
+}
+
+void tcoolLoop() {
+  static uint32_t rep = 0, tScr = 0;
+  static bool was[3];
+  if (evShort[MID] || evLong[MID]) {
+    int old = par[P_COOLT];
+    par[P_COOLT] = clVal;
+    if (clVal == old || parSave()) tmenuStart(2);
+    else { par[P_COOLT] = old; fail("остывание", "не записалось"); }
+    return;
+  }
+  bool redraw = false;
+  for (uint8_t i = 0; i < 3; i += 2) {
+    int d = 0;
+    if (stable[i] && !was[i]) { d = 1; rep = millis() + 500; }
+    else if (stable[i] && (int32_t)(millis() - rep) >= 0) { d = 1; rep = millis() + 200; }
+    was[i] = stable[i];
+    if (!d) continue;
+    clVal += i == UP ? 5 : -5;
+    if (clVal < PDEF[P_COOLT].lo) clVal = PDEF[P_COOLT].lo;
+    if (clVal > PDEF[P_COOLT].hi) clVal = PDEF[P_COOLT].hi;
+    redraw = true;
+  }
+  if (redraw || millis() - tScr > 400) { tScr = millis(); tcoolScreen(); }
+}
+
 void tmenuLoop() {
-  if (evShort[DN]) tmSel = (tmSel + 1) % 5;
-  else if (evShort[UP]) tmSel = (tmSel + 4) % 5;
+  if (evShort[DN]) tmSel = (tmSel + 1) % 6;
+  else if (evShort[UP]) tmSel = (tmSel + 5) % 6;
   else if (evShort[MID]) {
     if (tmSel == 0) { tcalStart(); return; }
     if (tmSel == 1) { pidStart(); return; }
-    if (tmSel == 2) { tviewScreen(); go(M_TVIEW); return; }
-    if (tmSel == 3) { dfSel = 0; tdefScreen(""); go(M_TDEF); return; }
+    if (tmSel == 2) { clVal = par[P_COOLT]; tcoolScreen(); go(M_TCOOL); return; }
+    if (tmSel == 3) { tviewScreen(); go(M_TVIEW); return; }
+    if (tmSel == 4) { dfSel = 0; tdefScreen(""); go(M_TDEF); return; }
     menuScreen(menuSel);
     go(M_MENU);
     return;
@@ -1817,6 +1860,26 @@ void beepsLoop() {
   tone(PIN_BEEP, 2500, 100);
   beepN2--;
   tBeep2 = millis() + 250;
+}
+
+// Температура набрана и держится: 3 с подряд в пределах ±5 °C. Три тона вверх, один раз
+// на каждый нагрев и на каждую новую заданную температуру
+void readyLoop() {
+  static uint32_t tIn = 0, tNote = 0;
+  static uint8_t note = 0;
+  static int doneSet = 0;                   // для какой температуры уже сигналили
+  if (note && (int32_t)(millis() - tNote) >= 0) {
+    static const uint16_t F[3] = { 1800, 2400, 3200 };
+    tone(PIN_BEEP, F[3 - note], 110);
+    note--;
+    tNote = millis() + 130;
+  }
+  if (!heating || mode == M_TCAL) { doneSet = 0; note = 0; tIn = millis(); return; }
+  if (!fanReady() || fabsf(tcT - heatSet) > 5 || doneSet == heatSet) { tIn = millis(); return; }
+  if (millis() - tIn < 3000) return;
+  doneSet = heatSet;
+  note = 3;
+  tNote = millis();
 }
 
 // Кнопки основного экрана. true: что-то поменялось, перерисовать
@@ -2019,10 +2082,11 @@ void loop() {
     case M_FVIEW: viewLoop(); break;
     case M_FAN: calLoop(); break;
     case M_TMENU: tmenuLoop(); break;
-    case M_TVIEW: if (evShort[MID] || evLong[MID] || evShort[DN] || evShort[UP]) tmenuStart(2); break;
+    case M_TVIEW: if (evShort[MID] || evLong[MID] || evShort[DN] || evShort[UP]) tmenuStart(3); break;
     case M_TCAL: tcalLoop(); break;
     case M_TPID: pidLoop(); break;
     case M_TDEF: tdefLoop(); break;
+    case M_TCOOL: tcoolLoop(); break;
     case M_RESTART: restartLoop(); break;
   }
   if (mode != M_MAIN && mode != M_TCAL && mode != M_TPID) heatStop();      // во всех остальных режимах не греем
@@ -2033,6 +2097,7 @@ void loop() {
   }
   coolLoop();
   beepsLoop();
+  readyLoop();
   // Греем: своя ступень. Калибруем температуру: ступень 5. Остываем: всегда 10
   fanRun(mode == M_FAN ? calBits : heating ? fanTab[mode == M_TCAL ? 5 : mode == M_TPID ? pidFan() : fanWork()] : blow ? fanTab[10] : 0);
   heatLoop();
