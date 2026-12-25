@@ -297,7 +297,7 @@ void bar(const char *title, int pct) {
 }
 
 // ---------------------------------------------------------------- режимы
-enum { M_BOOT, M_MAIN, M_RELEASE, M_MENU, M_PHONE, M_GITHUB, M_MSG, M_COUNT, M_FAN, M_RESTART, M_HALT };
+enum { M_BOOT, M_MAIN, M_RELEASE, M_MENU, M_PHONE, M_GITHUB, M_MSG, M_COUNT, M_FMENU, M_FVIEW, M_FAN, M_RESTART, M_HALT };
 uint8_t mode = M_BOOT;
 uint32_t tMode = 0;                         // когда вошли в режим
 uint32_t msgMs = 0;                         // сколько держать сообщение, 0 = до кнопки
@@ -851,6 +851,48 @@ void calScreen() {
   show();
 }
 
+// Подменю «Вентилятор»: калибровка, просмотр, назад
+uint8_t fmSel = 0, viewTop = 1;
+
+void fmenuScreen() {
+  static const char *const it[3] = { "Калибровка", "Просмотр", "Назад" };
+  clr();
+  for (uint8_t i = 0; i < 3; i++) {
+    if (i == fmSel) fill(0, i * 11, 72, 10, true);
+    text(4, i * 11 - 1, it[i], i != fmSel, true);
+  }
+  put(78, -1, "Вентил.");
+  show();
+}
+
+void fmenuStart(uint8_t sel) { fmSel = sel; fmenuScreen(); go(M_FMENU); }
+
+// Просмотр: по три ступени на экран, напряжение и длина импульса из памяти
+void viewScreen() {
+  char t[24];
+  clr();
+  for (uint8_t i = 0; i < 3 && viewTop + i <= 10; i++) {
+    int k = viewTop + i, y = i * 10 - (i ? 0 : 1);
+    snprintf(t, sizeof(t), "%d:", k);
+    put(0, y, t);
+    snprintf(t, sizeof(t), "%d.%02d В", FAN_CV[k] / 100, FAN_CV[k] % 100);
+    put(18, y, t);
+    snprintf(t, sizeof(t), "%d.%02d мкс", fanTab[k] / 20, fanTab[k] % 20 * 5);
+    put(66, y, t);
+  }
+  show();
+}
+
+void viewStart() { viewTop = 1; viewScreen(); go(M_FVIEW); }
+
+void viewLoop() {
+  if (evShort[MID] || evLong[MID]) { fmenuStart(1); return; }
+  if (evShort[DN]) viewTop = viewTop >= 8 ? 1 : viewTop > 5 ? 8 : viewTop + 3;
+  else if (evShort[UP]) viewTop = viewTop <= 1 ? 8 : viewTop < 4 ? 1 : viewTop - 3;
+  else return;
+  viewScreen();
+}
+
 void calNext() {
   calLevel++;
   calBits = fanTab[calLevel];
@@ -866,13 +908,28 @@ void calStart() {
   go(M_FAN);
 }
 
+void menuScreen(uint8_t sel);
+extern uint8_t menuSel;
+
+void fmenuLoop() {
+  if (evShort[DN]) fmSel = (fmSel + 1) % 3;
+  else if (evShort[UP]) fmSel = (fmSel + 2) % 3;
+  else if (evShort[MID]) {
+    if (fmSel == 0) calStart();
+    else if (fmSel == 1) viewStart();
+    else { menuScreen(menuSel); go(M_MENU); }
+    return;
+  } else return;
+  fmenuScreen();
+}
+
 void calLoop() {
   static uint32_t rep = 0;
-  if (evLong[MID]) { msg3("ВЫХОД", "отпустите кнопку", ""); go(M_RESTART); return; }
+  if (evLong[MID]) { fmenuStart(0); return; }
   if (evShort[MID]) {
     fanTab[calLevel] = calBits;
     if (!ftabSave()) { fail("настройка", "не записалась"); return; }
-    if (calLevel == 10) msgRestart("ГОТОВО", "все ступени", "сохранены", 2000);
+    if (calLevel == 10) viewStart();        // готово: сразу показываем, что получилось
     else calNext();
     return;
   }
@@ -912,7 +969,7 @@ void menuLoop() {
   else if (evShort[MID]) {
     if (menuSel == 0) phoneStart();
     else if (menuSel == 1) githubStart();
-    else if (menuSel == 2) calStart();
+    else if (menuSel == 2) fmenuStart(0);
     else go(M_RESTART);
     return;
   } else return;
@@ -1082,6 +1139,8 @@ void loop() {
     case M_GITHUB: githubLoop(); break;
     case M_MSG: msgLoop(); break;
     case M_COUNT: countLoop(); break;
+    case M_FMENU: fmenuLoop(); break;
+    case M_FVIEW: viewLoop(); break;
     case M_FAN: calLoop(); break;
     case M_RESTART: restartLoop(); break;
   }
