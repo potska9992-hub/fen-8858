@@ -295,7 +295,7 @@ void bar(const char *title, int pct) {
 }
 
 // ---------------------------------------------------------------- режимы
-enum { M_BOOT, M_MAIN, M_RELEASE, M_MENU, M_PHONE, M_GITHUB, M_MSG, M_RESTART, M_HALT };
+enum { M_BOOT, M_MAIN, M_RELEASE, M_MENU, M_PHONE, M_GITHUB, M_MSG, M_COUNT, M_RESTART, M_HALT };
 uint8_t mode = M_BOOT;
 uint32_t tMode = 0;                         // когда вошли в режим
 uint32_t msgMs = 0;                         // сколько держать сообщение, 0 = до кнопки
@@ -791,6 +791,11 @@ bool controls() {
   bool ch = false;
   if (evShort[MID]) { setFan = !setFan; ch = true; }
   if (evLong[MID]) { work = !work; ch = true; }
+  if (stable[DN] && stable[UP]) {           // обе сразу: это перезагрузка, числа не трогаем
+    for (uint8_t i = 0; i < 3; i++) was[i] = cnt[i];
+    rep = millis() + 500;
+    return ch;
+  }
   for (uint8_t i = 0; i < 3; i++) {
     bool press = cnt[i] != was[i];
     was[i] = cnt[i];
@@ -809,6 +814,25 @@ bool controls() {
   if (fan < 1) fan = 1;
   if (fan > 10) fan = 10;
   return ch || temp != t0 || fan != f0;
+}
+
+// Вниз + Вверх 1 с: отсчёт 5 с с писком каждую секунду и перезагрузка. Средняя отменяет
+int countShown = 0;
+
+void countLoop() {
+  if (evShort[MID] || evLong[MID]) { testScreen(); go(M_MAIN); return; }
+  int left = 5 - (int)((millis() - tMode) / 1000);
+  if (left == countShown) return;
+  countShown = left;
+  if (left <= 0) { msg3("ПЕРЕЗАГРУЗКА", "отпустите кнопки", ""); go(M_RESTART); return; }
+  char t[12];
+  snprintf(t, sizeof(t), "%d", left);
+  clr();
+  put(0, -1, "ПЕРЕЗАГРУЗКА");
+  put(0, 20, "Средняя: отмена");
+  big(108, 2, t);
+  show();
+  beep();
 }
 
 void setup() {
@@ -847,6 +871,11 @@ void loop() {
   switch (mode) {
     case M_BOOT: bootLoop(); break;
     case M_MAIN: {
+      if ((evLong[DN] && longSeen[UP] && stable[UP]) || (evLong[UP] && longSeen[DN] && stable[DN])) {
+        countShown = 0;
+        go(M_COUNT);
+        break;
+      }
       bool st = standChanged();
       if (st) beep();
       if (controls() || st) testScreen();
@@ -857,6 +886,7 @@ void loop() {
     case M_PHONE: phoneLoop(); break;
     case M_GITHUB: githubLoop(); break;
     case M_MSG: msgLoop(); break;
+    case M_COUNT: countLoop(); break;
     case M_RESTART: restartLoop(); break;
   }
 }
