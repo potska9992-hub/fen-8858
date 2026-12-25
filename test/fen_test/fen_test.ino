@@ -297,7 +297,7 @@ void bar(const char *title, int pct) {
 }
 
 // ---------------------------------------------------------------- режимы
-enum { M_BOOT, M_MAIN, M_RELEASE, M_MENU, M_PHONE, M_GITHUB, M_MSG, M_COUNT, M_RESTART, M_HALT };
+enum { M_BOOT, M_MAIN, M_RELEASE, M_MENU, M_PHONE, M_GITHUB, M_MSG, M_COUNT, M_FAN, M_RESTART, M_HALT };
 uint8_t mode = M_BOOT;
 uint32_t tMode = 0;                         // когда вошли в режим
 uint32_t msgMs = 0;                         // сколько держать сообщение, 0 = до кнопки
@@ -333,14 +333,18 @@ void buttons() {
 
 // ---------------------------------------------------------------- вентилятор
 // ШИМ выдаёт железо: I2S сам по кругу гонит один и тот же буфер из памяти на GPIO3.
-// 5 Мбит/с, период 1024 бита = 204,8 мкс (4,9 кГц). Процессор занят только при смене ступени
-const int FAN_WORDS = 32, FAN_PERIODS = 4;
+// 20 Мбит/с, бит 0,05 мкс, период 4096 бит = 204,8 мкс (4,9 кГц). Процессор занят только при смене ступени
+const int FAN_WORDS = 128, FAN_PERIODS = 2;
 uint32_t fanBuf[FAN_WORDS * FAN_PERIODS];
 struct FanDma { uint32_t ctrl; uint32_t *buf; FanDma *next; } fanDma;
-// Длина импульса, биты по 0,2 мкс: от 14 до 34,8 мкс, как на родной плате (6,8-17 %)
-const uint8_t FAN_BITS[11] = { 0, 70, 82, 93, 105, 116, 128, 139, 151, 162, 174 };
+// Напряжение на вентиляторе по ступеням, сотые вольта, как у родной платы (P1: 3 и 8)
+const uint16_t FAN_CV[11] = { 0, 635, 710, 790, 865, 940, 1020, 1095, 1170, 1250, 1325 };
+// Длина импульса, биты по 0,05 мкс. Начальные значения рассчитаны по замерам,
+// точные подгоняются по тестеру: сервис -> Вентилятор
+uint16_t fanTab[11] = { 0, 13, 17, 20, 25, 31, 39, 50, 65, 92, 139 };
+const int FAN_MAX = 400;                    // 20 мкс
 // Разгон 2,5 с при каждом включении вентилятора, с любой ступенью: параллельно ему стоит
-// 470 мкФ, пустой он почти короткое замыкание. Импульс растёт от 0,2 мкс по квадрату времени
+// 470 мкФ, пустой он почти короткое замыкание. Импульс растёт от 0,05 мкс по квадрату времени
 const uint32_t FAN_RAMP = 2500;
 int fanNow = -1;                            // длина импульса сейчас, биты; -1 = ещё не настроен
 uint32_t tFan = 0, tFanOn = 0;              // последний шаг и начало разгона
@@ -386,13 +390,12 @@ void fanStart() {
   I2SFC &= ~(I2SDE | (I2STXFMM << I2STXFM) | (I2SRXFMM << I2SRXFM));
   I2SFC |= I2SDE;
   I2SCC &= ~((I2STXCMM << I2STXCM) | (I2SRXCMM << I2SRXCM));
-  i2s_set_dividers(4, 8);                   // 160 МГц / 4 / 8 = 5 МГц
+  i2s_set_dividers(4, 2);                   // 160 МГц / 4 / 2 = 20 МГц
   I2SC |= I2STXS;
 }
 
-// Вызывать на каждом проходе loop: ведёт длину импульса к нужной ступени
-void fanSet(int level) {
-  int want = FAN_BITS[level];
+// Вызывать на каждом проходе loop: ведёт длину импульса к want (биты), 0 = стоп
+void fanRun(int want) {
   if (want == 0 && fanNow == 0) return;
   if (want == 0) {                          // стоп сразу: ножка снова обычная и в нуле
     digitalWrite(PIN_FAN, LOW);
@@ -798,16 +801,97 @@ void githubLoop() {
 }
 
 // ---------------------------------------------------------------- меню и запуск
-void menuScreen(uint8_t sel) {
-  static const char *const it[3] = { "Телефон", "GitHub", "Выход" };
+const uint8_t MENU_N = 4;
+void menuScreen(uint8_t sel) {              // четыре пункта, на экране три
+  static const char *const it[MENU_N] = { "Телефон", "GitHub", "Вентилятор", "Выход" };
+  uint8_t top = sel > 2 ? sel - 2 : 0;
   clr();
   for (uint8_t i = 0; i < 3; i++) {
-    if (i == sel) fill(0, i * 11, 76, 10, true);
-    text(4, i * 11 - 1, it[i], i != sel, true);
+    if (top + i == sel) fill(0, i * 11, 76, 10, true);
+    text(4, i * 11 - 1, it[top + i], top + i != sel, true);
   }
   put(86, -1, "СЕРВИС");
   put(104, 21, FW_VER);
   show();
+}
+
+// ---------------------------------------------------------------- настройка вентилятора
+// Тестер между P1: 3 и P1: 8. Up/Down меняют импульс, Setup сохраняет и ведёт дальше,
+// Setup 1 с: выйти, сделанное остаётся. Таблица лежит во флеше
+const int FTAB_AT = 330;
+int calLevel = 0, calBits = 0;
+
+uint16_t ftabSum(const uint16_t *v) { uint16_t s = 0xF8A5; for (int i = 0; i < 10; i++) s = s * 31 + v[i]; return s; }
+
+void ftabLoad() {
+  uint16_t v[11];
+  EEPROM.get(FTAB_AT, v);
+  if (v[10] != ftabSum(v)) return;
+  for (int i = 0; i < 10; i++) if (v[i] < 1 || v[i] > FAN_MAX) return;
+  memcpy(fanTab + 1, v, 20);
+}
+
+bool ftabSave() {
+  uint16_t v[11];
+  memcpy(v, fanTab + 1, 20);
+  v[10] = ftabSum(v);
+  EEPROM.put(FTAB_AT, v);
+  return EEPROM.commit();
+}
+
+void calScreen() {
+  char t[32];
+  clr();
+  snprintf(t, sizeof(t), "Ступень %d из 10", calLevel);
+  put(0, -1, t);
+  snprintf(t, sizeof(t), "нужно %d.%02d В", FAN_CV[calLevel] / 100, FAN_CV[calLevel] % 100);
+  put(0, 10, t);
+  snprintf(t, sizeof(t), "импульс %d.%02d мкс", calBits / 20, calBits % 20 * 5);
+  put(0, 20, t);
+  show();
+}
+
+void calNext() {
+  calLevel++;
+  calBits = fanTab[calLevel];
+  if (calLevel > 1 && calBits <= fanTab[calLevel - 1]) calBits = fanTab[calLevel - 1] + 1;
+  if (calBits > FAN_MAX) calBits = FAN_MAX;
+  calScreen();
+}
+
+void calStart() {
+  WiFi.mode(WIFI_OFF);
+  calLevel = 0;
+  calNext();
+  go(M_FAN);
+}
+
+void calLoop() {
+  static uint32_t rep = 0;
+  if (evLong[MID]) { msg3("ВЫХОД", "отпустите кнопку", ""); go(M_RESTART); return; }
+  if (evShort[MID]) {
+    fanTab[calLevel] = calBits;
+    if (!ftabSave()) { fail("настройка", "не записалась"); return; }
+    if (calLevel == 10) msgRestart("ГОТОВО", "все ступени", "сохранены", 2000);
+    else calNext();
+    return;
+  }
+  static bool was[3];
+  int d = 0;
+  for (uint8_t i = 0; i < 3; i += 2) {      // DN = 0, UP = 2
+    int dir = i == UP ? 1 : -1;
+    if (stable[i] && !was[i]) { d = dir; rep = millis() + 500; }
+    else if (stable[i] && (int32_t)(millis() - rep) >= 0) {
+      d = dir * (1 + calBits / 25);         // удержание: быстрее, примерно по 4 %
+      rep = millis() + 150;
+    }
+    was[i] = stable[i];
+  }
+  if (!d) return;
+  calBits += d;
+  if (calBits < 1) calBits = 1;
+  if (calBits > FAN_MAX) calBits = FAN_MAX;
+  calScreen();
 }
 
 uint8_t menuSel = 0;
@@ -823,11 +907,12 @@ void serviceStart() {
 }
 
 void menuLoop() {
-  if (evShort[DN]) menuSel = (menuSel + 1) % 3;
-  else if (evShort[UP]) menuSel = (menuSel + 2) % 3;
+  if (evShort[DN]) menuSel = (menuSel + 1) % MENU_N;
+  else if (evShort[UP]) menuSel = (menuSel + MENU_N - 1) % MENU_N;
   else if (evShort[MID]) {
     if (menuSel == 0) phoneStart();
     else if (menuSel == 1) githubStart();
+    else if (menuSel == 2) calStart();
     else go(M_RESTART);
     return;
   } else return;
@@ -942,7 +1027,7 @@ void countLoop() {
 }
 
 void setup() {
-  fanSet(0);
+  fanRun(0);
   digitalWrite(PIN_HEAT, LOW);              // нагрев выключен всегда
   pinMode(PIN_HEAT, OUTPUT);
   digitalWrite(PIN_BEEP, LOW);
@@ -957,6 +1042,7 @@ void setup() {
   oledInit();
   cfgLoad();
   setLoad();
+  ftabLoad();
   WiFi.persistent(false);
   go(M_BOOT);
 }
@@ -996,7 +1082,9 @@ void loop() {
     case M_GITHUB: githubLoop(); break;
     case M_MSG: msgLoop(); break;
     case M_COUNT: countLoop(); break;
+    case M_FAN: calLoop(); break;
     case M_RESTART: restartLoop(); break;
   }
-  fanSet(mode == M_MAIN && work && inHand ? fan : 0);  // вне основного экрана вентилятор стоит
+  // дует только на основном экране в руке и при настройке ступеней
+  fanRun(mode == M_MAIN && work && inHand ? fanTab[fan] : mode == M_FAN ? calBits : 0);
 }
