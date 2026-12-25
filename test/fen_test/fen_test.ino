@@ -2,12 +2,12 @@
 // Tools -> Flash Size: 4MB (FS:2MB OTA:~1019KB). Библиотеки ставить не нужно.
 //
 // Экран: SCL-D5, SDA-D7, VCC-3V, GND-G
-// Кнопки на G: Средняя-D2 (GPIO4), Вниз-D3 (GPIO0), Вверх-D4 (GPIO2)
-// Вниз и Вверх при включении и сбросе не держать.
+// Кнопки на G: Setup-D2 (GPIO4), Down-D3 (GPIO0), Up-D4 (GPIO2)
+// Down и Up при включении и сбросе не держать.
 //
-// Обычное включение: пробный экран фена, кнопками меняются числа, ничего не греет.  Средняя зажата при включении: сервисный режим.
+// Обычное включение: пробный экран фена, кнопками меняются числа, ничего не греет.  Setup зажата при включении: сервисный режим.
 // После заливки по USB один раз нажать RST на плате.
-// Пищалка: GPIO12. Нагрев (GPIO5) всегда выключен, вентилятора в этом скетче нет.
+// Пищалка: GPIO12. Нагрев (GPIO5) всегда выключен, вентилятор: GPIO3 (RXD0).
 // Задержек delay нет: все ожидания по millis, loop не стоит.
 
 #include <Wire.h>
@@ -17,6 +17,8 @@
 #include <ESP8266HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <Updater.h>
+#include <i2s.h>
+#include "i2s_reg.h"
 
 #define FW_VER "0.2"
 #define AP_NAME "FEN-8858"
@@ -27,8 +29,8 @@
 const char MARK[] PROGMEM = "FEN8858:ESP8266:OK";
 
 const uint8_t PIN_SDA = 13, PIN_SCL = 14;
-const uint8_t PIN_BEEP = 12, PIN_HEAT = 5, PIN_STAND = 16;
-const uint8_t BTN[3] = { 0, 4, 2 };          // Вниз, Средняя, Вверх
+const uint8_t PIN_BEEP = 12, PIN_HEAT = 5, PIN_STAND = 16, PIN_FAN = 3;
+const uint8_t BTN[3] = { 0, 4, 2 };          // Down, Setup, Up
 enum { DN, MID, UP };
 
 // Шрифт: латиница и кириллица
@@ -327,6 +329,75 @@ void buttons() {
     }
     if (stable[i] && !longSeen[i] && now - tDown[i] >= 1000) { longSeen[i] = true; evLong[i] = true; if (i == MID) beep(); }
   }
+}
+
+// ---------------------------------------------------------------- вентилятор
+// ШИМ выдаёт железо: I2S сам по кругу гонит один и тот же буфер из памяти на GPIO3.
+// 5 Мбит/с, период 1024 бита = 204,8 мкс (4,9 кГц). Процессор занят только при смене ступени
+const int FAN_WORDS = 32, FAN_PERIODS = 4;
+uint32_t fanBuf[FAN_WORDS * FAN_PERIODS];
+struct FanDma { uint32_t ctrl; uint32_t *buf; FanDma *next; } fanDma;
+// Длина импульса, биты по 0,2 мкс: от 14 до 34,8 мкс, как на родной плате (6,8-17 %)
+const uint8_t FAN_BITS[11] = { 0, 70, 82, 93, 105, 116, 128, 139, 151, 162, 174 };
+int fanNow = -1;                            // какая ступень сейчас на выходе
+
+void fanFill(int bits) {
+  for (int i = 0; i < FAN_WORDS * FAN_PERIODS; i++) {
+    int n = bits - (i % FAN_WORDS) * 32;    // старший бит слова выходит первым
+    fanBuf[i] = n >= 32 ? 0xFFFFFFFF : n > 0 ? 0xFFFFFFFF << (32 - n) : 0;
+  }
+}
+
+// Настройка I2S и DMA как в ядре ESP8266, но без прерываний и без ножек BCK и WS:
+// там у нас кнопка Up и GPIO15
+void fanStart() {
+  uint32_t len = sizeof(fanBuf);
+  fanDma.ctrl = len | (len << 12) | (1UL << 30) | (1UL << 31);   // размер, длина, eof, owner
+  fanDma.buf = fanBuf;
+  fanDma.next = &fanDma;                    // буфер замкнут сам на себя
+
+  ETS_SLC_INTR_DISABLE();
+  SLCC0 |= SLCRXLR | SLCTXLR;
+  SLCC0 &= ~(SLCRXLR | SLCTXLR);
+  SLCIC = 0xFFFFFFFF;
+  SLCIE = 0;
+  SLCC0 &= ~(SLCMM << SLCM);
+  SLCC0 |= (1 << SLCM);
+  SLCRXDC |= SLCBINR | SLCBTNR;
+  SLCRXDC &= ~(SLCBRXFE | SLCBRXEM | SLCBRXFM);
+  SLCTXL &= ~(SLCTXLAM << SLCTXLA);
+  SLCRXL &= ~(SLCRXLAM << SLCRXLA);
+  uint32_t addr = (uint32_t)(uintptr_t)&fanDma;
+  SLCTXL |= addr << SLCTXLA;                  // не используется, но адрес обязателен
+  SLCRXL |= addr << SLCRXLA;
+  SLCTXL |= SLCTXLS;
+  SLCRXL |= SLCRXLS;
+
+  I2S_CLK_ENABLE();
+  I2SIC = 0x3F;
+  I2SIE = 0;
+  I2SC &= ~(I2SRST);
+  I2SC |= I2SRST;
+  I2SC &= ~(I2SRST);
+  I2SFC &= ~(I2SDE | (I2STXFMM << I2STXFM) | (I2SRXFMM << I2SRXFM));
+  I2SFC |= I2SDE;
+  I2SCC &= ~((I2STXCMM << I2STXCM) | (I2SRXCMM << I2SRXCM));
+  i2s_set_dividers(4, 8);                   // 160 МГц / 4 / 8 = 5 МГц
+  I2SC |= I2STXS;
+}
+
+void fanSet(int level) {
+  if (level == fanNow) return;
+  fanFill(FAN_BITS[level]);
+  if (level == 0) {                         // стоп: ножка снова обычная и в нуле
+    digitalWrite(PIN_FAN, LOW);
+    pinMode(PIN_FAN, OUTPUT);
+  } else if (fanNow <= 0) {
+    static bool started = false;
+    if (!started) { fanStart(); started = true; }
+    pinMode(PIN_FAN, FUNCTION_1);           // выход данных I2S
+  }
+  fanNow = level;
 }
 
 // ---------------------------------------------------------------- стойка
@@ -628,7 +699,7 @@ void ghCheck() {
   char a[40], b[40];
   snprintf(a, sizeof(a), "стоит %s, есть %s", FW_VER, ghVer);
   snprintf(b, sizeof(b), "память %u", heapMin);
-  msg3(a, strcmp(ghVer, FW_VER) ? "Средняя: обновить" : "Средняя: ещё раз", b);
+  msg3(a, strcmp(ghVer, FW_VER) ? "Setup: обновить" : "Setup: ещё раз", b);
   ghStep = G_ASK;
 }
 
@@ -742,8 +813,8 @@ void menuLoop() {
 
 int temp = 250;                             // 100..450
 int fan = 5;                                // 1..10
-bool setFan = false;                        // что меняют Вниз и Вверх: обдув или температуру
-bool work = false;                          // только картинка, нагрева в тесте нет
+bool setFan = false;                        // что меняют Down и Up: обдув или температуру
+bool work = false;                          // крутит вентилятор; нагрева в тесте нет
 
 void testScreen() {
   char t[24];
@@ -766,7 +837,7 @@ void testScreen() {
   show();
 }
 
-// Вниз/Вверх: нажатие 1 шаг, удержание быстро. Средняя: коротко выбор, 1 с пуск/стоп
+// Down/Up: нажатие 1 шаг, удержание быстро. Setup: коротко выбор, 1 с пуск/стоп
 bool controls() {
   static uint16_t was[3];
   static uint32_t rep = 0;
@@ -799,7 +870,7 @@ bool controls() {
   return ch || temp != t0 || fan != f0;
 }
 
-// Вниз + Вверх 1 с: отсчёт 5 с с писком каждую секунду и перезагрузка. Средняя отменяет
+// Down + Up 1 с: отсчёт 5 с с писком каждую секунду и перезагрузка. Setup отменяет
 int countShown = 0;
 
 void countLoop() {
@@ -812,20 +883,21 @@ void countLoop() {
   snprintf(t, sizeof(t), "%d", left);
   clr();
   put(0, -1, "ПЕРЕЗАГРУЗКА");
-  put(0, 20, "Средняя: отмена");
+  put(0, 20, "Setup: отмена");
   big(108, 2, t);
   show();
   beep();
 }
 
 void setup() {
+  fanSet(0);
   digitalWrite(PIN_HEAT, LOW);              // нагрев выключен всегда
   pinMode(PIN_HEAT, OUTPUT);
   digitalWrite(PIN_BEEP, LOW);
   pinMode(PIN_BEEP, OUTPUT);
   for (uint8_t i = 0; i < 3; i++) pinMode(BTN[i], INPUT_PULLUP);
   pinMode(PIN_STAND, INPUT);
-  Serial.begin(115200);
+  Serial.begin(115200, SERIAL_8N1, SERIAL_TX_ONLY);   // приём не нужен, GPIO3 занят вентилятором
   Serial.printf_P(PSTR("\n\nФен 8858, тест %s, метка %s\n"), FW_VER, String(FPSTR(MARK)).c_str());
   Serial.printf_P(PSTR("Флеш %u, прошивка %u, место для обновления %u\n"),
                   ESP.getFlashChipRealSize(), ESP.getSketchSize(), otaSpace());
@@ -836,7 +908,7 @@ void setup() {
   go(M_BOOT);
 }
 
-// Средняя зажата при включении полсекунды: сервис, иначе пробный экран
+// Setup зажата при включении полсекунды: сервис, иначе пробный экран
 void bootLoop() {
   if (millis() - tMode < 60) return;
   if (stable[MID]) {
@@ -872,4 +944,5 @@ void loop() {
     case M_COUNT: countLoop(); break;
     case M_RESTART: restartLoop(); break;
   }
+  fanSet(mode == M_MAIN && work ? fan : 0);  // вне основного экрана вентилятор стоит
 }
