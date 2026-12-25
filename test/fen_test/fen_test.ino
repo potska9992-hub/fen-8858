@@ -1009,24 +1009,50 @@ void setSave() {
 
 bool work = true;                           // фен включён (Setup 1 с); дует, когда снят со стойки
 
+// ---------------------------------------------------------------- термопара
+// Усилитель силовой платы (P1: 5) -> 47 кОм -> ADC, 0,1 мкФ на GND. Вход ADC 0..1 В.
+// Холодный фен даёт 0 В: считаем это за 25 градусов. Наклон 1,65 мВ/градус снят
+// с родной платы, точная калибровка будет вместе с нагревом
+int tcMv = 0, tcT = 25;
+
+// true, когда готово новое среднее (64 замера, примерно раз в 0,3 с) и оно отличается
+bool tcRead() {
+  static uint32_t t = 0, sum = 0;
+  static uint8_t n = 0;
+  if (millis() - t < 5) return false;
+  t = millis();
+  sum += analogRead(A0);
+  if (++n < 64) return false;
+  int mv = (sum * 1000 + 32768) / 65536;    // 64 замера * 1024 = 1 В
+  sum = 0;
+  n = 0;
+  if (mv == tcMv) return false;
+  tcMv = mv;
+  tcT = 25 + (mv * 100 + 82) / 165;
+  return true;
+}
+
+// Крупно измеренная температура, справа обдув и заданная, внизу состояние и мВ с усилителя
 void testScreen() {
   char t[24];
   clr();
-  snprintf(t, sizeof(t), "%d", temp);
-  big(8, -2, t);
-  frame(46, 2, 4, 4);                       // градус
-  if (!setFan) fill(0, 4, 3, 14, true);     // метка: меняется температура
-  else fill(56, 1, 3, 17, true);            // метка: меняется обдув
+  // Обрыв термопары: усилитель даёт 1,162 В (замер 25.12.2026), вход упирается в предел 1 В.
+  // При 500 градусах было бы около 0,78 В, так что спутать нельзя
+  bool bad = tcMv >= 950;
+  if (bad) snprintf(t, sizeof(t), "---");
+  else snprintf(t, sizeof(t), "%d", tcT);
+  big(4, -2, t);
+  if (!bad) frame(42, 2, 4, 4);             // градус
+  fill(56, setFan ? 1 : 11, 3, 8, true);    // метка: что меняют Up и Down
   snprintf(t, sizeof(t), "обдув %d", fan);
-  put(64, -1, t);
-  for (int i = 0; i < 10; i++) {            // десять столбиков
-    int h = i < fan ? 2 + i * 6 / 9 : 1;
-    fill(64 + i * 6, 18 - h, 4, h, true);
-  }
+  put(62, -1, t);
+  snprintf(t, sizeof(t), "задано %d", temp);
+  put(62, 9, t);
   bool blow = work && inHand;
-  if (blow) fill(0, 21, 45, 11, true);
-  center(0, 45, 20, !work ? "ВЫКЛ" : blow ? "РАБОТА" : "ГОТОВ", !blow);
-  center(48, 63, 20, inHand ? "В РУКЕ" : "НА СТОЙКЕ", true);
+  if (blow || bad) fill(0, 21, 45, 11, true);
+  center(0, 45, 20, bad ? "ОБРЫВ" : !work ? "ВЫКЛ" : blow ? "РАБОТА" : "ГОТОВ", !blow && !bad);
+  snprintf(t, sizeof(t), "%d мВ", tcMv);
+  put(62, 20, t);
   put(113, 20, FW_VER);
   show();
 }
@@ -1132,7 +1158,8 @@ void loop() {
       }
       bool st = standChanged();
       if (st) beepStand();
-      if (controls() || st) testScreen();
+      bool tc = tcRead();
+      if (controls() || st || tc) testScreen();
       break;
     }
     case M_RELEASE: if (!stable[MID]) { menuScreen(menuSel); go(M_MENU); } break;
