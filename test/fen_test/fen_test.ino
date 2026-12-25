@@ -320,7 +320,7 @@ void buttons() {
     if (r != raw_[i]) { raw_[i] = r; tRaw[i] = now; }
     if (r != stable[i] && now - tRaw[i] >= 25) {
       stable[i] = r;
-      if (r) { tDown[i] = now; longSeen[i] = false; cnt[i]++; beep(); }
+      if (r) { tDown[i] = now; longSeen[i] = false; cnt[i]++; if (mode != M_BOOT) beep(); }
       else if (!longSeen[i]) evShort[i] = true;
     }
     if (stable[i] && !longSeen[i] && now - tDown[i] >= 1000) { longSeen[i] = true; evLong[i] = true; if (i == MID) beep(); }
@@ -787,6 +787,7 @@ void setup() {
   Serial.printf_P(PSTR("\n\nФен 8858, тест %s, метка %s\n"), FW_VER, String(FPSTR(MARK)).c_str());
   Serial.printf_P(PSTR("Флеш %u, прошивка %u, место для обновления %u\n"),
                   ESP.getFlashChipRealSize(), ESP.getSketchSize(), otaSpace());
+  tone(PIN_BEEP, 2500, 200);                // фен включён
   oledInit();
   cfgLoad();
   WiFi.persistent(false);
