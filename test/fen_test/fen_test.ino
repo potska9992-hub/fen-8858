@@ -17,7 +17,7 @@
 #include <ESP8266HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <Updater.h>
-#include <i2s.h>
+#include <core_esp8266_i2s.h>
 #include "i2s_reg.h"
 
 #define FW_VER "0.2"
