@@ -814,7 +814,7 @@ void menuLoop() {
 int temp = 250;                             // 100..450
 int fan = 5;                                // 1..10
 bool setFan = false;                        // что меняют Down и Up: обдув или температуру
-bool work = false;                          // крутит вентилятор; нагрева в тесте нет
+bool work = true;                           // фен включён (Setup 1 с); дует, когда снят со стойки
 
 void testScreen() {
   char t[24];
@@ -830,8 +830,9 @@ void testScreen() {
     int h = i < fan ? 2 + i * 6 / 9 : 1;
     fill(64 + i * 6, 18 - h, 4, h, true);
   }
-  if (work) fill(0, 21, 45, 11, true);
-  center(0, 45, 20, work ? "РАБОТА" : "СТОП", !work);
+  bool blow = work && inHand;
+  if (blow) fill(0, 21, 45, 11, true);
+  center(0, 45, 20, !work ? "ВЫКЛ" : blow ? "РАБОТА" : "ГОТОВ", !blow);
   center(48, 63, 20, inHand ? "В РУКЕ" : "НА СТОЙКЕ", true);
   put(113, 20, FW_VER);
   show();
@@ -944,5 +945,5 @@ void loop() {
     case M_COUNT: countLoop(); break;
     case M_RESTART: restartLoop(); break;
   }
-  fanSet(mode == M_MAIN && work ? fan : 0);  // вне основного экрана вентилятор стоит
+  fanSet(mode == M_MAIN && work && inHand ? fan : 0);  // вне основного экрана вентилятор стоит
 }
