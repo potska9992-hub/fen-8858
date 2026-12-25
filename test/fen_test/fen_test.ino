@@ -303,8 +303,27 @@ uint32_t msgMs = 0;                         // сколько держать с�
 void go(uint8_t m) { mode = m; tMode = millis(); }
 
 // ---------------------------------------------------------------- пищалка
-// 2,5 кГц, 60 мс. Сигнал ведёт таймер, программа не ждёт; в конце на ножке 0
-void beep() { tone(PIN_BEEP, 2500, 60); }
+// 2,5 кГц ведёт аппаратный таймер 1 с постоянным периодом 200 мкс, программа не ждёт.
+// Функцию tone не используем: она подстраивает период на ходу. В конце на ножке 0
+volatile uint32_t beepLeft = 0;             // сколько полупериодов осталось
+
+void IRAM_ATTR beepIsr() {
+  if (beepLeft) beepLeft = beepLeft - 1;
+  if (beepLeft & 1) GPOS = 1 << 12;         // PIN_BEEP
+  else GPOC = 1 << 12;
+  if (!beepLeft) timer1_disable();
+}
+
+void beepMs(uint32_t ms) {
+  timer1_disable();
+  GPOC = 1 << PIN_BEEP;
+  beepLeft = ms * 5;                        // 5 полупериодов по 200 мкс в 1 мс
+  timer1_attachInterrupt(beepIsr);
+  timer1_enable(TIM_DIV16, TIM_EDGE, TIM_LOOP);
+  timer1_write(1000);                       // 80 МГц / 16 = 5 МГц, 1000 тактов = 200 мкс
+}
+
+void beep() { beepMs(60); }
 
 // ---------------------------------------------------------------- кнопки
 bool stable[3], raw_[3], longSeen[3];
@@ -803,7 +822,7 @@ void setup() {
   Serial.printf_P(PSTR("\n\nФен 8858, тест %s, метка %s\n"), FW_VER, String(FPSTR(MARK)).c_str());
   Serial.printf_P(PSTR("Флеш %u, прошивка %u, место для обновления %u\n"),
                   ESP.getFlashChipRealSize(), ESP.getSketchSize(), otaSpace());
-  tone(PIN_BEEP, 2500, 200);                // фен включён
+  beepMs(200);                              // фен включён
   oledInit();
   cfgLoad();
   WiFi.persistent(false);
