@@ -27,7 +27,7 @@
 const char MARK[] PROGMEM = "FEN8858:ESP8266:OK";
 
 const uint8_t PIN_SDA = 13, PIN_SCL = 14;
-const uint8_t PIN_BEEP = 12, PIN_HEAT = 5;
+const uint8_t PIN_BEEP = 12, PIN_HEAT = 5, PIN_STAND = 16;
 const uint8_t BTN[3] = { 0, 4, 2 };          // Вниз, Средняя, Вверх
 enum { DN, MID, UP };
 
@@ -325,6 +325,20 @@ void buttons() {
     }
     if (stable[i] && !longSeen[i] && now - tDown[i] >= 1000) { longSeen[i] = true; evLong[i] = true; if (i == MID) beep(); }
   }
+}
+
+// ---------------------------------------------------------------- стойка
+// Геркон на GND: 0 = на стойке, 1 = в руке. Подтяжка 47 кОм на 3,3 В снаружи
+bool inHand = false;
+
+// true, когда состояние сменилось и продержалось 50 мс
+bool standChanged() {
+  static uint32_t t = 0;
+  if ((digitalRead(PIN_STAND) == HIGH) == inHand) { t = millis(); return false; }
+  if (millis() - t < 50) return false;
+  inHand = !inHand;
+  Serial.println(inHand ? F("В руке") : F("На стойке"));
+  return true;
 }
 
 // Показать сообщение и перезапустить фен: через ms, а при ms = 0 по кнопке
@@ -743,8 +757,9 @@ void testScreen() {
     int h = i < fan ? 2 + i * 6 / 9 : 1;
     fill(64 + i * 6, 18 - h, 4, h, true);
   }
-  if (work) fill(0, 21, 108, 11, true);
-  center(0, 108, 20, work ? "РАБОТА (тест)" : "СТОП", !work);
+  if (work) fill(0, 21, 45, 11, true);
+  center(0, 45, 20, work ? "РАБОТА" : "СТОП", !work);
+  center(48, 63, 20, inHand ? "В РУКЕ" : "НА СТОЙКЕ", true);
   put(113, 20, FW_VER);
   show();
 }
@@ -783,6 +798,7 @@ void setup() {
   digitalWrite(PIN_BEEP, LOW);
   pinMode(PIN_BEEP, OUTPUT);
   for (uint8_t i = 0; i < 3; i++) pinMode(BTN[i], INPUT_PULLUP);
+  pinMode(PIN_STAND, INPUT);
   Serial.begin(115200);
   Serial.printf_P(PSTR("\n\nФен 8858, тест %s, метка %s\n"), FW_VER, String(FPSTR(MARK)).c_str());
   Serial.printf_P(PSTR("Флеш %u, прошивка %u, место для обновления %u\n"),
@@ -801,6 +817,7 @@ void bootLoop() {
     if (millis() - tMode > 550) serviceStart();
   } else {
     WiFi.mode(WIFI_OFF);
+    inHand = digitalRead(PIN_STAND) == HIGH;
     testScreen();
     go(M_MAIN);
   }
@@ -810,7 +827,12 @@ void loop() {
   buttons();
   switch (mode) {
     case M_BOOT: bootLoop(); break;
-    case M_MAIN: if (controls()) testScreen(); break;
+    case M_MAIN: {
+      bool st = standChanged();
+      if (st) beep();
+      if (controls() || st) testScreen();
+      break;
+    }
     case M_RELEASE: if (!stable[MID]) { menuScreen(menuSel); go(M_MENU); } break;
     case M_MENU: menuLoop(); break;
     case M_PHONE: phoneLoop(); break;
