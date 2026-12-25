@@ -1,9 +1,9 @@
-name: Сборка теста
+name: Сборка прошивки
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['test/**', '.github/workflows/test-build.yml']
+    paths: ['fen/**', '.github/workflows/build.yml']
 permissions:
   contents: write
 concurrency: firmware
@@ -20,18 +20,21 @@ jobs:
           $HOME/bin/arduino-cli core update-index --additional-urls $URL
           $HOME/bin/arduino-cli core install esp8266:esp8266@3.1.2 --additional-urls $URL
       - name: Сборка
-        run: $HOME/bin/arduino-cli compile --warnings default --fqbn esp8266:esp8266:nodemcuv2:eesz=4M2M --output-dir out test/fen_test
+        run: $HOME/bin/arduino-cli compile --warnings default --fqbn esp8266:esp8266:nodemcuv2:eesz=4M2M --output-dir out fen
       - name: Публикация в ветку firmware
         run: |
-          VER=$(sed -n 's/^#define FW_VER "\(.*\)"/\1/p' test/fen_test/fen_test.ino)
-          BIN=out/fen_test.ino.bin
+          VER=$(sed -n 's/^#define FW_VER "\(.*\)"/\1/p' fen/fen.ino)
+          BIN=out/fen.ino.bin
           grep -q 'FEN8858:ESP8266:OK' $BIN
-          mkdir -p pub/test
+          mkdir -p pub/fen pub/test
+          cp $BIN pub/fen/fen.bin
+          echo "$VER $(md5sum $BIN | cut -d' ' -f1) $(stat -c%s $BIN)" | tee pub/fen/version.txt
+          # Старый путь: по нему обновляется тестовая 0.2
           cp $BIN pub/test/fen_test.bin
-          echo "$VER $(md5sum $BIN | cut -d' ' -f1) $(stat -c%s $BIN)" | tee pub/test/version.txt
+          cp pub/fen/version.txt pub/test/version.txt
           cd pub
           git init -q -b firmware
           git config user.name github-actions
           git config user.email github-actions@users.noreply.github.com
-          git add . && git commit -qm "Тест $VER"
+          git add . && git commit -qm "Прошивка $VER"
           git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" firmware
