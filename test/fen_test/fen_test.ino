@@ -339,7 +339,10 @@ uint32_t fanBuf[FAN_WORDS * FAN_PERIODS];
 struct FanDma { uint32_t ctrl; uint32_t *buf; FanDma *next; } fanDma;
 // Длина импульса, биты по 0,2 мкс: от 14 до 34,8 мкс, как на родной плате (6,8-17 %)
 const uint8_t FAN_BITS[11] = { 0, 70, 82, 93, 105, 116, 128, 139, 151, 162, 174 };
-int fanNow = -1;                            // какая ступень сейчас на выходе
+// Плавный пуск: параллельно вентилятору стоит 470 мкФ, пустой он почти короткое замыкание.
+// Начинаем с импульса 0,2 мкс, до 2,4 мкс прибавляем медленно, дальше быстрее
+int fanNow = -1;                            // длина импульса сейчас, биты; -1 = ещё не настроен
+uint32_t tFan = 0;
 
 void fanFill(int bits) {
   for (int i = 0; i < FAN_WORDS * FAN_PERIODS; i++) {
@@ -386,18 +389,34 @@ void fanStart() {
   I2SC |= I2STXS;
 }
 
+// Вызывать на каждом проходе loop: ведёт длину импульса к нужной ступени
 void fanSet(int level) {
-  if (level == fanNow) return;
-  fanFill(FAN_BITS[level]);
-  if (level == 0) {                         // стоп: ножка снова обычная и в нуле
+  int want = FAN_BITS[level];
+  if (want == fanNow) return;
+  if (want == 0) {                          // стоп сразу: ножка снова обычная и в нуле
     digitalWrite(PIN_FAN, LOW);
     pinMode(PIN_FAN, OUTPUT);
-  } else if (fanNow <= 0) {
+    fanFill(0);
+    fanNow = 0;
+    return;
+  }
+  if (fanNow <= 0) {                        // пуск всегда с самого короткого импульса
     static bool started = false;
+    fanNow = 1;
+    fanFill(fanNow);
     if (!started) { fanStart(); started = true; }
     pinMode(PIN_FAN, FUNCTION_1);           // выход данных I2S
+    tFan = millis();
+    return;
   }
-  fanNow = level;
+  if (want < fanNow) fanNow = want;         // убавить можно сразу
+  else {
+    if (millis() - tFan < (fanNow < 12 ? 40 : 10)) return;
+    tFan = millis();
+    fanNow += fanNow < 12 ? 1 : 2;
+    if (fanNow > want) fanNow = want;
+  }
+  fanFill(fanNow);
 }
 
 // ---------------------------------------------------------------- стойка
@@ -812,7 +831,7 @@ void menuLoop() {
 }
 
 int temp = 250;                             // 100..450
-int fan = 5;                                // 1..10
+int fan = 1;                                // 1..10
 bool setFan = false;                        // что меняют Down и Up: обдув или температуру
 bool work = true;                           // фен включён (Setup 1 с); дует, когда снят со стойки
 
