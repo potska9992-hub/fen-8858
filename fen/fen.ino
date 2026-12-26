@@ -281,6 +281,9 @@ void show() {
   }
 }
 
+// Экран вклеен чуть вбок, правые 10 точек закрыты корпусом: рисуем только в первых 118
+const int SW = 118;
+
 void clr() { memset(buf, 0, sizeof(buf)); }
 
 void px(int x, int y, bool on) {
@@ -359,9 +362,9 @@ void bar(const char *title, int pct) {
   clr();
   put(0, -1, title);
   snprintf(t, sizeof(t), "%d%%", pct);
-  text(128 - text(0, 0, t, true, false), -1, t, true, true);
-  frame(0, 12, 128, 9);
-  fill(2, 14, 124 * pct / 100, 5, true);
+  text(SW - text(0, 0, t, true, false), -1, t, true, true);
+  frame(0, 12, SW, 9);
+  fill(2, 14, (SW - 4) * pct / 100, 5, true);
   put(0, 21, "НЕ ВЫКЛЮЧАТЬ");
   show();
 }
@@ -1277,8 +1280,8 @@ void menuScreen(uint8_t sel) {              // пять пунктов, на э�
     if (top + i == sel) fill(0, i * 11, 76, 10, true);
     text(4, i * 11 - 1, it[top + i], top + i != sel, true);
   }
-  put(86, -1, "СЕРВИС");
-  put(104, 21, FW_VER);
+  put(80, -1, "СЕРВИС");
+  put(98, 21, FW_VER);
   show();
 }
 
@@ -1328,7 +1331,7 @@ void fmenuScreen() {
     if (i == fmSel) fill(0, i * 11, 72, 10, true);
     text(4, i * 11 - 1, it[i], i != fmSel, true);
   }
-  put(78, -1, "Вентил.");
+  put(75, -1, "Вентил.");
   show();
 }
 
@@ -1345,7 +1348,7 @@ void viewScreen() {
     snprintf(t, sizeof(t), "%d.%02d В", FAN_CV[k] / 100, FAN_CV[k] % 100);
     put(18, y, t);
     snprintf(t, sizeof(t), "%d.%02d мкс", fanTab[k] / 20, fanTab[k] % 20 * 5);
-    put(66, y, t);
+    put(64, y, t);
   }
   show();
 }
@@ -1436,10 +1439,10 @@ void tmenuScreen() {
     if (top + i == tmSel) fill(0, i * 11, 72, 10, true);
     text(4, i * 11 - 1, it[top + i], top + i != tmSel, true);
   }
-  put(78, -1, "Темпер.");
+  put(75, -1, "Темпер.");
   char t[12];
   snprintf(t, sizeof(t), "до %u°", par[P_COOLT]);
-  put(78, 10, tmSel == 3 ? t : tcalOwn ? "своя" : "заводск.");
+  put(75, 10, tmSel == 3 ? t : tcalOwn ? "своя" : "заводск.");
   show();
 }
 
@@ -1450,7 +1453,7 @@ void tviewScreen() {                        // две точки на строк
   clr();
   for (uint8_t i = 0; i < 4; i++) {
     snprintf(t, sizeof(t), "%u° %u мВ", tcal[i + 4], (tcal[i] + 5) / 10);
-    put(i % 2 * 66, i / 2 * 10, t);
+    put(i % 2 * 64, i / 2 * 10, t);
   }
   put(0, 20, tcalOwn ? "своя калибровка" : "заводская калибровка");
   show();
@@ -1471,7 +1474,7 @@ void tcalScreen() {
     snprintf(t, sizeof(t), "сейчас %d°", (int)(tcShow + 0.5f));
     put(0, 10, t);
     int left = 10 - (int)((millis() - tStab) / 1000);
-    if (left < 10) { snprintf(t, sizeof(t), "ещё %d с", left); right(128, 10, t); }
+    if (left < 10) { snprintf(t, sizeof(t), "ещё %d с", left); right(SW, 10, t); }
     put(0, 20, tcStep >= 2 && millis() / 2000 % 2 ? "Setup 1 с: закончить" : "Setup: взять сейчас");
   }
   show();
@@ -1592,14 +1595,14 @@ void pidScreen() {
   snprintf(t, sizeof(t), "сейчас %d°", (int)(tcShow + 0.5f));
   put(33, -1, t);
   snprintf(t, sizeof(t), "%d%%", (int)(duty + 0.5f));
-  right(128, -1, t);
+  right(SW, -1, t);
   snprintf(t, sizeof(t), "обдув %d", pidFan());
   pidField(0, 10, t, pdSel == 1);
-  if (!inHand) right(128, 10, "снимите фен");
+  if (!inHand) right(SW, 10, "снимите фен");
   else if (pdHit) {
     int o = lroundf(pdOver);
     snprintf(t, sizeof(t), o ? "перебег %+d°" : "перебег %d°", o);
-    right(128, 10, t);
+    right(SW, 10, t);
   }
   snprintf(t, sizeof(t), "P %u,%02u", par[P_KP] / 100, par[P_KP] % 100);
   int x = pidField(0, 20, t, pdSel == 2);
@@ -1685,9 +1688,9 @@ void tdefScreen(const char *note) {
     if (i == dfSel) fill(0, i * 11, 72, 10, true);
     text(4, i * 11 - 1, it[i], i != dfSel, true);
   }
-  put(78, -1, "Вернуть");
-  put(78, 10, "заводск.");
-  put(78, 20, note);
+  put(75, -1, "Вернуть");
+  put(75, 10, "заводск.");
+  put(75, 20, note);
   show();
 }
 
@@ -1738,7 +1741,7 @@ void ptestScreen() {
       snprintf(t, sizeof(t), "%d°  %d%%", (int)(tcShow + 0.5f), (int)(duty + 0.5f));
       put(0, 20, t);
       snprintf(t, sizeof(t), "%u с", (unsigned)((millis() - ptT0) / 1000));
-      right(128, 20, t);
+      right(SW, 20, t);
     } else put(0, 20, "300°, обдув 5");
   } else if (ptPage == 0) {
     snprintf(t, sizeof(t), "P%u.%02u I%u.%03u D%u.%02u", par[P_KP] / 100, par[P_KP] % 100, par[P_KI] / 1000, par[P_KI] % 1000, par[P_KD] / 100, par[P_KD] % 100);
@@ -1750,7 +1753,7 @@ void ptestScreen() {
     if (ptReach) snprintf(t, sizeof(t), "%+.1f %+.1f  %.1f с", ptMin, ptMax, per);
     else t[0] = 0;
     put(0, 20, t);
-    right(128, -1, "1/4");
+    right(SW, -1, "1/4");
   } else if (ptPage == 1) {
     snprintf(t, sizeof(t), "M %d%%  %d-%d", ptNum ? (int)lroundf(ptPwSum / ptNum) : 0, (int)ptPwMin, (int)ptPwMax);
     put(0, -1, t);
@@ -1759,21 +1762,21 @@ void ptestScreen() {
     if (ptStepOk) snprintf(t, sizeof(t), "K %.1f T %.1f L %.1f", ptK, ptTau, ptLag);
     else strcpy(t, "ступень не вышла");
     put(0, 20, t);
-    right(128, -1, "2/4");
+    right(SW, -1, "2/4");
   } else {                                  // графики за минуту, 0,5 с на точку
-    for (int i = 0; i < PT_N; i += 4) px(i, 16, true);
+    for (int i = 0; i < PT_N; i += 4) px(i * 11 / 12, 16, true);
     int py = -1;
     for (int i = 0; i < ptCnt; i++) {
       int y = ptPage == 2 ? 16 - ptDev[i] / 2 : 31 - ptPow[i] * 31 / 100;    // 8° или 100 % на экран
       if (y < 0) y = 0;
       if (y > 31) y = 31;
       if (py < 0) py = y;
-      for (int k = y < py ? y : py; k <= (y > py ? y : py); k++) px(i, k, true);
+      for (int k = y < py ? y : py; k <= (y > py ? y : py); k++) px(i * 11 / 12, k, true);
       py = y;
     }
-    fill(120, 0, 1, 32, true);
-    for (int k = 0; k < 32; k += 8) px(122, k, true);
-    text(122, 10, ptPage == 2 ? "t" : "M", true, true);
+    fill(110, 0, 1, 32, true);
+    for (int k = 0; k < 32; k += 8) px(112, k, true);
+    text(112, 10, ptPage == 2 ? "t" : "M", true, true);
   }
   show();
 }
@@ -1903,7 +1906,7 @@ void tcoolScreen() {
   snprintf(t, sizeof(t), "гист. %d°", clHys);
   pidField(x + 4, -1, t, clSel == 1);
   snprintf(t, sizeof(t), "%d°", (int)(tcShow + 0.5f));
-  right(128, -1, t);
+  right(SW, -1, t);
   snprintf(t, sizeof(t), "стоп %d, снова %d", clVal - clHys, clVal + clHys);
   put(2, 10, t);
   put(2, 20, "Setup 1 с: записать");
@@ -2024,13 +2027,13 @@ void bigTemp(int v, bool ok) {              // три цифры, градус �
   int n = strlen(t);
   for (int i = 0; i < n; i++) segDigit((3 - n + i) * 18, t[i]);
   if (ok) frame(54, 2, 5, 5);
-  fill(66, 0, 1, 32, true);
+  fill(61, 0, 1, 32, true);
 }
 
 void heatBar(int x, int y, int w, int pct) { frame(x, y, w, 6); fill(x + 1, y + 1, (w - 2) * pct / 100, 4, true); }
 
 
-void drawTitle(const char *s) { fill(69, 0, 59, 12, true); center(69, 59, 0, s, false); }
+void drawTitle(const char *s) { fill(63, 0, SW - 63, 12, true); center(63, SW - 63, 0, s, false); }
 
 void drawMain() {
   static float shown = 25;
@@ -2041,42 +2044,42 @@ void drawMain() {
   clr();
   if (err) {
     bool inv = millis() / 500 & 1;
-    if (inv) fill(0, 0, 128, 17, true);
-    center(0, 128, 3, err == E_STUCK ? "ВЫНЬТЕ ВИЛКУ!" : "НАГРЕВ ВЫКЛ", !inv);
-    center(0, 128, 19, ERR_TXT[err], true);
+    if (inv) fill(0, 0, SW, 17, true);
+    center(0, SW, 3, err == E_STUCK ? "ВЫНЬТЕ ВИЛКУ!" : "НАГРЕВ ВЫКЛ", !inv);
+    center(0, SW, 19, ERR_TXT[err], true);
   } else if (edit == 2) {
     int f = fanWork();
     put(0, -1, "ОБДУВ");
     if (fan < f) put(38, -1, "мин.");
     snprintf(t, sizeof(t), "%d / 10", f);
-    right(127, -1, t);
-    for (int i = 0; i < 10; i++) if (i < f) fill(i * 13, 17, 11, 14, true); else frame(i * 13, 17, 11, 14);
+    right(SW, -1, t);
+    for (int i = 0; i < 10; i++) if (i < f) fill(i * 12, 17, 10, 14, true); else frame(i * 12, 17, 10, 14);
   } else if (edit == 1) {
     bigTemp(temp, true);
     drawTitle("ЗАДАТЬ");
     snprintf(t, sizeof(t), "сейчас %d", now);
-    put(71, 17, t);
+    put(65, 17, t);
   } else if (heating) {
     bigTemp(now, true);
     snprintf(t, sizeof(t), "%d°", temp);
-    fill(72, 2, 2, 7, true); fill(74, 3, 1, 5, true); fill(75, 4, 1, 3, true); px(76, 5, true);
-    right(122, -1, t);
-    heatBar(73, 12, 49, duty + 0.5f);
+    fill(65, 2, 2, 7, true); fill(67, 3, 1, 5, true); fill(68, 4, 1, 3, true); px(69, 5, true);
+    right(116, -1, t);
+    heatBar(66, 12, 49, duty + 0.5f);
     int f = fanWork();
-    for (int i = 0; i < 10; i++) { int h = i < f ? 2 + i * 7 / 9 : 1; fill(73 + i * 5, 31 - h, 4, h, true); }
+    for (int i = 0; i < 10; i++) { int h = i < f ? 2 + i * 7 / 9 : 1; fill(66 + i * 5, 31 - h, 4, h, true); }
   } else if (blow) {
     bigTemp(now, !bad);
     drawTitle(longCool() && (millis() / 1000 & 1) ? "ДОЛГО" : "ОСТЫВАЕТ");
     snprintf(t, sizeof(t), "до %d°", par[P_COOLT]);
-    put(71, 12, t);
+    put(65, 12, t);
     int lo = par[P_COOLT] - par[P_COOLH];
     int p = blowT > lo + 1 ? (blowT - tcT) * 100 / (blowT - lo) : 100;
-    heatBar(71, 25, 56, p < 0 ? 0 : p > 100 ? 100 : p);
+    heatBar(65, 25, 53, p < 0 ? 0 : p > 100 ? 100 : p);
   } else if (!on) {
     big(0, -3, "ВЫКЛ");
     put(0, 20, "Setup 1 с: включить");
     snprintf(t, sizeof(t), "%d°", now);
-    right(125, 3, t);
+    right(SW, 3, t);
   } else if (inHand) {
     put(0, -1, "ФЕН НЕ НА СТОЙКЕ");
     put(0, 10, "поставьте на стойку");
@@ -2085,14 +2088,13 @@ void drawMain() {
     big(0, -3, "ГОТОВ");
     snprintf(t, sizeof(t), "сейчас %d°", now);
     put(0, 20, t);
-    // Сдвинуто влево до упора: справа край экрана закрыт корпусом
     fill(57, 0, 1, 32, true);
     put(59, 2, "цель");
     snprintf(t, sizeof(t), "%d°", temp);
-    bigRight(119, -6, t);
+    bigRight(SW, -6, t);
     put(59, 19, "обдув");
     snprintf(t, sizeof(t), "%d", fanWork());
-    bigRight(119, 11, t);
+    bigRight(SW, 11, t);
   }
   show();
   tDraw = millis();
@@ -2274,7 +2276,7 @@ void countLoop() {
   put(0, -1, "ПЕРЕЗАГРУЗКА");
   put(0, 10, toService ? "потом сервис" : "Setup: в сервис");
   put(0, 20, "Up/Down: отмена");
-  big(108, 2, t);
+  big(106, 2, t);
   show();
   if (tick) beep();
 }
