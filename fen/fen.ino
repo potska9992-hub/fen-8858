@@ -10,6 +10,7 @@
 // Нагрев возможен только при выключенном Wi-Fi и работающем вентиляторе.
 // Задержек delay нет: все ожидания по millis.
 
+#include <core_esp8266_waveform.h>
 #include <Wire.h>
 #include <EEPROM.h>
 #include <Ticker.h>
@@ -663,6 +664,7 @@ bool tcalOwn = false;                       // своя калибровка, н
 int tcMv = 0;                               // 0,1 мВ
 float tcT = 25;                             // градусы, быстрый замер: для ПИД и защит
 float tcShow = 25;                          // среднее примерно за 1,5 с: для экрана и сигнала готовности
+float tcRate = 0;                           // как быстро меняется, °C/с, сглажено
 bool tcReady = false;                       // первое измерение есть
 bool tcNew = false;                         // свежее измерение на этом проходе
 const int TC_BREAK = 9500;                  // 0,95 В: обрыв (усилитель даёт 1,16 В)
@@ -721,6 +723,9 @@ void tcLoop() {
   static bool first = true;
   float d = tcT - tcShow;
   tcShow = first ? tcT : tcShow + d * (fabsf(d) > 15 ? 0.5f : 0.07f);    // далеко: догоняем быстро
+  static float lag = 25;
+  lag = first ? tcT : lag + (tcShow - lag) * 0.03f;
+  tcRate = (tcShow - lag) * 0.53f;
   first = false;
   sum = 0;
   n = 0;
@@ -787,6 +792,8 @@ void heatStop() {
   duty = 0;
 }
 
+const float PID_DOWN = 4;                   // выше цели интеграл сбрасываем во столько раз быстрее
+
 void pidStep(float dt) {
   pidRef = pidRef + PID_RAMP * dt < heatSet ? pidRef + PID_RAMP * dt : heatSet;
   float e = pidRef - tcT;
@@ -796,7 +803,14 @@ void pidStep(float dt) {
   float p = par[P_KP] * 0.01f * e - par[P_KD] * 0.01f * pidD + (pidRef - 25) * 0.058f;
   float out = p + pidI;
   // Интеграл копим рядом с целью и только если выход не упёрся в предел
-  if (fabsf(e) < 60 && !(out > 100 && e > 0) && !(out < 0 && e < 0)) pidI += par[P_KI] * 0.001f * e * dt;
+  if (fabsf(e) < 60 && !(out > 100 && e > 0) && !(out < 0 && e < 0)) {
+    float k = par[P_KI] * 0.001f * dt, above = tcShow - pidRef;
+    // Выше цели. По среднему, чтобы шум не включал: зависли, значит, сбрасываем быстрее,
+    // а если уже быстро остывает (цель убавили), интеграл не трогаем, иначе провалимся ниже
+    if (e < 0 && tcRate < -0.7f) k = 0;
+    else if (e < 0 && above > 1.5f && above < 20 && tcRate > -0.4f) k *= PID_DOWN;
+    pidI += k * e;
+  }
   if (pidI > 80) pidI = 80;
   if (pidI < -30) pidI = -30;
   out = p + pidI;
@@ -1873,40 +1887,63 @@ void ptestLoop() {
 }
 
 // ---------------------------------------------------------------- до какой температуры остывать
-int clVal = 80;
+int clVal = 80, clHys = 5;
+uint8_t clSel = 0;                          // 0 температура, 1 гистерезис
+
+// Ниже 40 °C не останавливаем: в тёплой комнате ждать пришлось бы долго
+int clHysMax() { int m = clVal - 40; return m < PDEF[P_COOLH].hi ? m : PDEF[P_COOLH].hi; }
 
 void tcoolScreen() {
-  char t[40];
+  char t[48];
   clr();
-  put(0, -1, "Остывать до");
-  snprintf(t, sizeof(t), "%d°", clVal);
-  big(84, 0, t);
-  snprintf(t, sizeof(t), "сейчас %d°", (int)(tcShow + 0.5f));
-  put(0, 10, t);
-  put(0, 20, "Setup: записать");
+  snprintf(t, sizeof(t), "до %d°", clVal);
+  int x = pidField(0, -1, t, clSel == 0);
+  snprintf(t, sizeof(t), "гист. %d°", clHys);
+  pidField(x + 4, -1, t, clSel == 1);
+  snprintf(t, sizeof(t), "%d°", (int)(tcShow + 0.5f));
+  right(128, -1, t);
+  snprintf(t, sizeof(t), "стоп %d, снова %d", clVal - clHys, clVal + clHys);
+  put(2, 10, t);
+  put(2, 20, "Setup 1 с: записать");
   show();
+}
+
+void tcoolStart() {
+  clVal = par[P_COOLT];
+  clHys = par[P_COOLH];
+  if (clHys > clHysMax()) clHys = clHysMax();
+  clSel = 0;
+  tcoolScreen();
+  go(M_TCOOL);
 }
 
 void tcoolLoop() {
   static uint32_t rep = 0, tScr = 0;
   static bool was[3];
-  if (evShort[MID] || evLong[MID]) {
-    int old = par[P_COOLT];
+  if (evLong[MID]) {
+    int oldT = par[P_COOLT], oldH = par[P_COOLH];
     par[P_COOLT] = clVal;
-    if (clVal == old || parSave()) tmenuStart(3);
-    else { par[P_COOLT] = old; fail("остывание", "не записалось"); }
+    par[P_COOLH] = clHys;
+    if ((clVal == oldT && clHys == oldH) || parSave()) tmenuStart(3);
+    else { par[P_COOLT] = oldT; par[P_COOLH] = oldH; fail("остывание", "не записалось"); }
     return;
   }
   bool redraw = false;
+  if (evShort[MID]) { clSel ^= 1; redraw = true; }
   for (uint8_t i = 0; i < 3; i += 2) {
     int d = 0;
     if (stable[i] && !was[i]) { d = 1; rep = millis() + 500; }
     else if (stable[i] && (int32_t)(millis() - rep) >= 0) { d = 1; rep = millis() + 200; }
     was[i] = stable[i];
     if (!d) continue;
-    clVal += i == UP ? 5 : -5;
-    if (clVal < PDEF[P_COOLT].lo) clVal = PDEF[P_COOLT].lo;
-    if (clVal > PDEF[P_COOLT].hi) clVal = PDEF[P_COOLT].hi;
+    if (i == DN) d = -1;
+    if (clSel == 0) {
+      clVal += d * 5;
+      if (clVal < PDEF[P_COOLT].lo) clVal = PDEF[P_COOLT].lo;
+      if (clVal > PDEF[P_COOLT].hi) clVal = PDEF[P_COOLT].hi;
+    } else clHys += d;
+    if (clHys > clHysMax()) clHys = clHysMax();
+    if (clHys < PDEF[P_COOLH].lo) clHys = PDEF[P_COOLH].lo;
     redraw = true;
   }
   if (redraw || millis() - tScr > 400) { tScr = millis(); tcoolScreen(); }
@@ -1919,7 +1956,7 @@ void tmenuLoop() {
     if (tmSel == 0) { tcalStart(); return; }
     if (tmSel == 1) { pidStart(); return; }
     if (tmSel == 2) { ptestStart(); return; }
-    if (tmSel == 3) { clVal = par[P_COOLT]; tcoolScreen(); go(M_TCOOL); return; }
+    if (tmSel == 3) { tcoolStart(); return; }
     if (tmSel == 4) { tviewScreen(); go(M_TVIEW); return; }
     if (tmSel == 5) { dfSel = 0; tdefScreen(""); go(M_TDEF); return; }
     menuScreen(menuSel);
@@ -2044,7 +2081,8 @@ void drawMain() {
     put(0, 20, "или Setup: греть");
   } else {
     big(0, -3, "ГОТОВ");
-    put(0, 20, "фен на стойке");
+    snprintf(t, sizeof(t), "сейчас %d°", now);
+    put(0, 20, t);
     fill(80, 0, 1, 32, true);
     snprintf(t, sizeof(t), "%d°", temp);
     right(125, 2, t);
@@ -2065,6 +2103,9 @@ void wake() {
   screenOn(true);
 }
 
+// Засыпаем: один длинный сигнал. Короткие импульсы (12 % вместо 50 %) звучат тише
+void beepSleep() { startWaveform(PIN_BEEP, 48, 352, 600000); }
+
 void sleepNow() { asleep = true; edit = 0; screenOn(false); }
 
 // Два писка подряд без остановки программы
@@ -2078,7 +2119,7 @@ void beepsLoop() {
   tBeep2 = millis() + 250;
 }
 
-// Температура набрана и держится: 3 с подряд в пределах ±5 °C. Три тона вверх, один раз
+// Температура набрана и держится: 3 с подряд в пределах ±5 °C и не лезет выше. Три тона вверх, один раз
 // на каждый нагрев и на каждую новую заданную температуру
 void readyLoop() {
   static uint32_t tIn = 0, tNote = 0;
@@ -2091,7 +2132,7 @@ void readyLoop() {
     tNote = millis() + 130;
   }
   if (!heating || mode == M_TCAL || mode == M_PTEST) { doneSet = 0; note = 0; tIn = millis(); return; }
-  if (!fanReady() || fabsf(tcShow - heatSet) > 5 || doneSet == heatSet) { tIn = millis(); return; }
+  if (!fanReady() || fabsf(tcShow - heatSet) > 5 || (tcRate > 0.3f && tcShow > heatSet - 2) || doneSet == heatSet) { tIn = millis(); return; }
   if (millis() - tIn < 3000) return;
   doneSet = heatSet;
   note = 3;
@@ -2195,7 +2236,7 @@ void mainLoop() {
 
   if (blow || err) { tIdle = millis(); if (asleep) { wake(); draw = false; } }
   uint32_t idle = on ? par[P_SLEEP] * 60000UL : 5000;
-  if (!asleep && !want && millis() - tIdle > idle) { if (on) beeps(2); sleepNow(); }
+  if (!asleep && !want && millis() - tIdle > idle) { if (on) beepSleep(); sleepNow(); }
 
   if (millis() - tAlarm > 5000 && ((err && !errMute) || (longCool() && !longMute && !err))) {
     tAlarm = millis();
