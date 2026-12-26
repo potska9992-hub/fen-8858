@@ -346,6 +346,8 @@ void big(int x, int y, const char *s) {
   }
 }
 
+void bigRight(int x, int y, const char *s) { big(x - 2 * text(0, 0, s, true, false), y, s); }
+
 void msg3(const char *a, const char *b, const char *c) {
   clr();
   put(0, -1, a); put(0, 10, b); put(0, 20, c);
@@ -2083,11 +2085,13 @@ void drawMain() {
     big(0, -3, "ГОТОВ");
     snprintf(t, sizeof(t), "сейчас %d°", now);
     put(0, 20, t);
-    fill(80, 0, 1, 32, true);
+    fill(59, 0, 1, 32, true);
+    put(62, 2, "цель");
     snprintf(t, sizeof(t), "%d°", temp);
-    right(125, 2, t);
-    snprintf(t, sizeof(t), "обд. %d", fanWork());
-    right(125, 18, t);
+    bigRight(127, -6, t);
+    put(62, 19, "обдув");
+    snprintf(t, sizeof(t), "%d", fanWork());
+    bigRight(127, 11, t);
   }
   show();
   tDraw = millis();
