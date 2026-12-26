@@ -2085,13 +2085,14 @@ void drawMain() {
     big(0, -3, "ГОТОВ");
     snprintf(t, sizeof(t), "сейчас %d°", now);
     put(0, 20, t);
-    fill(59, 0, 1, 32, true);
-    put(62, 2, "цель");
+    // Сдвинуто влево до упора: справа край экрана закрыт корпусом
+    fill(57, 0, 1, 32, true);
+    put(59, 2, "цель");
     snprintf(t, sizeof(t), "%d°", temp);
-    bigRight(127, -6, t);
-    put(62, 19, "обдув");
+    bigRight(119, -6, t);
+    put(59, 19, "обдув");
     snprintf(t, sizeof(t), "%d", fanWork());
-    bigRight(127, 11, t);
+    bigRight(119, 11, t);
   }
   show();
   tDraw = millis();
