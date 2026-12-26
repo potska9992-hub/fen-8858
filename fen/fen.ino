@@ -581,9 +581,9 @@ const PDef PDEF[P_N] = {
   { 5, 3, 10 },                             // и какой ступенью
   { 80, 45, 100 }, { 5, 2, 10 },             // остывание и гистерезис
   { 3, 1, 15 }, { 3, 2, 10 },               // сон и сигнал долгого остывания, минуты
-  { 60, 5, 500 },                           // P: 0,01 % мощности на градус
-  { 80, 0, 1000 },                          // I: 0,001 % на градус в секунду
-  { 60, 0, 1000 }                           // D: 0,01 % на градус/с
+  { 40, 5, 500 },                           // P: 0,01 % мощности на градус
+  { 40, 0, 1000 },                          // I: 0,001 % на градус в секунду
+  { 40, 0, 1000 }                           // D: 0,01 % на градус/с
 };
 uint16_t par[P_N];
 
@@ -605,16 +605,17 @@ void parLoad() {
   uint16_t v[P_N + 1];
   EEPROM.get(PAR_AT, v);
   parDef();
-  bool old = v[P_N] == sum16(v, P_N, 0x5A01);             // запись, где остывали до 60
-  if ((!old && v[P_N] != sum16(v, P_N, 0x5A04)) || !parOk(v)) return;
-  if (old && v[P_COOLT] == 60) v[P_COOLT] = PDEF[P_COOLT].def;
+  bool old1 = v[P_N] == sum16(v, P_N, 0x5A01), old2 = v[P_N] == sum16(v, P_N, 0x5A04);
+  if ((!old1 && !old2 && v[P_N] != sum16(v, P_N, 0x5A05)) || !parOk(v)) return;
+  if (old1 && v[P_COOLT] == 60) v[P_COOLT] = PDEF[P_COOLT].def;       // раньше остывали до 60
+  if (old1 || old2) for (uint8_t i = P_KP; i <= P_KD; i++) v[i] = PDEF[i].def;   // новый ПИД, один раз
   memcpy(par, v, sizeof(par));
 }
 
 bool parSave() {
   uint16_t v[P_N + 1];
   memcpy(v, par, sizeof(par));
-  v[P_N] = sum16(v, P_N, 0x5A04);
+  v[P_N] = sum16(v, P_N, 0x5A05);
   EEPROM.put(PAR_AT, v);
   return EEPROM.commit();
 }
@@ -660,7 +661,8 @@ const uint16_t TCAL_DEF[8] = { 1238, 2888, 4538, 6188, 100, 200, 300, 400 };
 uint16_t tcal[8];
 bool tcalOwn = false;                       // своя калибровка, не заводская
 int tcMv = 0;                               // 0,1 мВ
-float tcT = 25;                             // градусы
+float tcT = 25;                             // градусы, быстрый замер: для ПИД и защит
+float tcShow = 25;                          // среднее примерно за 1,5 с: для экрана и сигнала готовности
 bool tcReady = false;                       // первое измерение есть
 bool tcNew = false;                         // свежее измерение на этом проходе
 const int TC_BREAK = 9500;                  // 0,95 В: обрыв (усилитель даёт 1,16 В)
@@ -716,6 +718,10 @@ void tcLoop() {
   if (++n < need) return;
   tcMv = sum * 10000 / 1024 / n;
   tcT = tcCalc(tcMv);
+  static bool first = true;
+  float d = tcT - tcShow;
+  tcShow = first ? tcT : tcShow + d * (fabsf(d) > 15 ? 0.5f : 0.07f);    // далеко: догоняем быстро
+  first = false;
   sum = 0;
   n = 0;
   tcReady = tcNew = true;
@@ -753,6 +759,8 @@ void errLoad() {
 bool heating = false;                       // нагрев разрешён логикой
 int heatSet = 0;                            // к какой температуре идём
 float duty = 0, pidI = 0, pidD = 0, pidT = 25;
+float pidRef = 25;                          // к этой температуре ПИД идёт сейчас
+const float PID_RAMP = 40;                  // цель поднимается не быстрее, °C/с: меньше перебег
 float openDuty = -1;                        // тест ПИД: постоянная мощность вместо регулятора
 volatile uint32_t tAlive = 0;               // когда loop проходил последний раз
 uint32_t tHeatOff = 0, tWin = 0;
@@ -768,7 +776,7 @@ void heatStart(int t) {
   if (heating) return;
   heating = true;
   duty = pidI = pidD = 0;
-  pidT = winT = tcT;
+  pidT = pidRef = winT = tcT;
   tWin = millis();
 }
 
@@ -780,11 +788,12 @@ void heatStop() {
 }
 
 void pidStep(float dt) {
-  float e = heatSet - tcT;
+  pidRef = pidRef + PID_RAMP * dt < heatSet ? pidRef + PID_RAMP * dt : heatSet;
+  float e = pidRef - tcT;
   float d = (tcT - pidT) / dt;
   pidT = tcT;
   pidD += (d - pidD) * 0.25f;               // производная сглажена, иначе шумит
-  float p = par[P_KP] * 0.01f * e - par[P_KD] * 0.01f * pidD + (heatSet - 25) * 0.05f;
+  float p = par[P_KP] * 0.01f * e - par[P_KD] * 0.01f * pidD + (pidRef - 25) * 0.058f;
   float out = p + pidI;
   // Интеграл копим рядом с целью и только если выход не упёрся в предел
   if (fabsf(e) < 60 && !(out > 100 && e > 0) && !(out < 0 && e < 0)) pidI += par[P_KI] * 0.001f * e * dt;
@@ -819,7 +828,7 @@ void heatLoop() {
   if (!heating || err || !fanReady() || WiFi.getMode() != WIFI_OFF) {
     digitalWrite(PIN_HEAT, LOW);
     duty = pidI = pidD = acc = 0;
-    pidT = winT = tcT;
+    pidT = pidRef = winT = tcT;
     tWin = tPid = millis();
     return;
   }
@@ -931,7 +940,7 @@ void hInfo() {
 
 void hLive() {
   char t[96];
-  snprintf(t, sizeof(t), "{\"t\":%d,\"m\":%d,\"h\":%d,\"f\":%d,\"b\":[%d,%d,%d]}", (int)(tcT + 0.5f), tcMv, inHand, blow, stable[DN], stable[MID], stable[UP]);
+  snprintf(t, sizeof(t), "{\"t\":%d,\"m\":%d,\"h\":%d,\"f\":%d,\"b\":[%d,%d,%d]}", (int)(tcShow + 0.5f), tcMv, inHand, blow, stable[DN], stable[MID], stable[UP]);
   server.send(200, F("application/json"), t);
 }
 
@@ -1443,7 +1452,7 @@ void tcalScreen() {
     put(0, 10, t);
     put(0, 20, "Up/Down, потом Setup");
   } else {
-    snprintf(t, sizeof(t), "сейчас %d°", (int)(tcT + 0.5f));
+    snprintf(t, sizeof(t), "сейчас %d°", (int)(tcShow + 0.5f));
     put(0, 10, t);
     int left = 10 - (int)((millis() - tStab) / 1000);
     if (left < 10) { snprintf(t, sizeof(t), "ещё %d с", left); right(128, 10, t); }
@@ -1564,7 +1573,7 @@ void pidScreen() {
   clr();
   snprintf(t, sizeof(t), "%d°", pdT);
   pidField(0, -1, t, pdSel == 0);
-  snprintf(t, sizeof(t), "сейчас %d°", (int)(tcT + 0.5f));
+  snprintf(t, sizeof(t), "сейчас %d°", (int)(tcShow + 0.5f));
   put(33, -1, t);
   snprintf(t, sizeof(t), "%d%%", (int)(duty + 0.5f));
   right(128, -1, t);
@@ -1612,7 +1621,7 @@ void pidLoop() {
   else if (heating) { heatStop(); if (tcT >= par[P_COOLT] - par[P_COOLH]) blowStart(); }
 
   if (tcNew && heating) {
-    float o = tcT - pdT;
+    float o = tcShow - pdT;
     if (o * pdDir >= -0.5f) pdHit = true;
     if (pdHit && fabsf(o) > fabsf(pdOver)) pdOver = o;     // наибольшее отклонение со знаком
   }
@@ -1710,7 +1719,7 @@ void ptestScreen() {
     put(0, -1, ptPh ? t : "ТЕСТ ПИД, 3 минуты");
     put(0, 10, nm[ptPh]);
     if (ptPh) {
-      snprintf(t, sizeof(t), "%d°  %d%%", (int)(tcT + 0.5f), (int)(duty + 0.5f));
+      snprintf(t, sizeof(t), "%d°  %d%%", (int)(tcShow + 0.5f), (int)(duty + 0.5f));
       put(0, 20, t);
       snprintf(t, sizeof(t), "%u с", (unsigned)((millis() - ptT0) / 1000));
       right(128, 20, t);
@@ -1872,7 +1881,7 @@ void tcoolScreen() {
   put(0, -1, "Остывать до");
   snprintf(t, sizeof(t), "%d°", clVal);
   big(84, 0, t);
-  snprintf(t, sizeof(t), "сейчас %d°", (int)(tcT + 0.5f));
+  snprintf(t, sizeof(t), "сейчас %d°", (int)(tcShow + 0.5f));
   put(0, 10, t);
   put(0, 20, "Setup: записать");
   show();
@@ -1987,7 +1996,7 @@ void drawTitle(const char *s) { fill(69, 0, 59, 12, true); center(69, 59, 0, s, 
 void drawMain() {
   static float shown = 25;
   char t[24];
-  shown += (tcT - shown) * (fabsf(tcT - shown) > 5 ? 1.0f : 0.4f);
+  shown = tcShow;
   int now = shown + 0.5f;
   bool bad = tcMv >= TC_BREAK;
   clr();
@@ -2082,7 +2091,7 @@ void readyLoop() {
     tNote = millis() + 130;
   }
   if (!heating || mode == M_TCAL || mode == M_PTEST) { doneSet = 0; note = 0; tIn = millis(); return; }
-  if (!fanReady() || fabsf(tcT - heatSet) > 5 || doneSet == heatSet) { tIn = millis(); return; }
+  if (!fanReady() || fabsf(tcShow - heatSet) > 5 || doneSet == heatSet) { tIn = millis(); return; }
   if (millis() - tIn < 3000) return;
   doneSet = heatSet;
   note = 3;
@@ -2093,6 +2102,8 @@ void readyLoop() {
 bool uiLoop() {
   static uint16_t was[3];
   static uint32_t rep = 0;
+  static uint32_t tm = 0;
+  if (tm != tMode) { tm = tMode; memcpy(was, cnt, sizeof(was)); }     // нажатия из других режимов не считаем
   bool press[3], any = false;
   for (uint8_t i = 0; i < 3; i++) { press[i] = cnt[i] != was[i]; was[i] = cnt[i]; any |= press[i]; }
 
