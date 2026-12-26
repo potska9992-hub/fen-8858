@@ -364,7 +364,7 @@ void bar(const char *title, int pct) {
 }
 
 // ---------------------------------------------------------------- режимы
-enum { M_BOOT, M_MAIN, M_RELEASE, M_MENU, M_PHONE, M_GITHUB, M_MSG, M_COUNT, M_FMENU, M_FVIEW, M_FAN, M_TMENU, M_TVIEW, M_TCAL, M_TPID, M_TDEF, M_TCOOL, M_RESTART, M_HALT };
+enum { M_BOOT, M_MAIN, M_RELEASE, M_MENU, M_PHONE, M_GITHUB, M_MSG, M_COUNT, M_FMENU, M_FVIEW, M_FAN, M_TMENU, M_TVIEW, M_TCAL, M_TPID, M_TDEF, M_TCOOL, M_PTEST, M_RESTART, M_HALT };
 uint8_t mode = M_BOOT;
 uint32_t tMode = 0;                         // когда вошли в режим
 uint32_t msgMs = 0;                         // сколько держать сообщение, 0 = до кнопки
@@ -753,6 +753,7 @@ void errLoad() {
 bool heating = false;                       // нагрев разрешён логикой
 int heatSet = 0;                            // к какой температуре идём
 float duty = 0, pidI = 0, pidD = 0, pidT = 25;
+float openDuty = -1;                        // тест ПИД: постоянная мощность вместо регулятора
 volatile uint32_t tAlive = 0;               // когда loop проходил последний раз
 uint32_t tHeatOff = 0, tWin = 0;
 float tMin = 999, winT = 25;
@@ -826,6 +827,7 @@ void heatLoop() {
     uint32_t dt = millis() - tPid;
     tPid = millis();
     if (dt > 0 && dt < 1000) pidStep(dt * 0.001f);
+    if (openDuty >= 0) duty = openDuty > 100 ? 100 : openDuty;
   }
   if (millis() - tSlot < 20) return;
   tSlot = millis();
@@ -1402,8 +1404,8 @@ float tcAvg = 0;                            // среднее напряжени
 uint16_t tcPts[8];
 
 void tmenuScreen() {
-  static const char *const it[6] = { "Калибровка", "ПИД", "Остывание", "Просмотр", "Заводская", "Назад" };
-  uint8_t top = tmSel < 2 ? 0 : tmSel > 4 ? 3 : tmSel - 1;
+  static const char *const it[7] = { "Калибровка", "ПИД", "Тест ПИД", "Остывание", "Просмотр", "Заводская", "Назад" };
+  uint8_t top = tmSel < 2 ? 0 : tmSel > 5 ? 4 : tmSel - 1;
   clr();
   for (uint8_t i = 0; i < 3; i++) {
     if (top + i == tmSel) fill(0, i * 11, 72, 10, true);
@@ -1412,7 +1414,7 @@ void tmenuScreen() {
   put(78, -1, "Темпер.");
   char t[12];
   snprintf(t, sizeof(t), "до %u°", par[P_COOLT]);
-  put(78, 10, tmSel == 2 ? t : tcalOwn ? "своя" : "заводск.");
+  put(78, 10, tmSel == 3 ? t : tcalOwn ? "своя" : "заводск.");
   show();
 }
 
@@ -1443,9 +1445,9 @@ void tcalScreen() {
   } else {
     snprintf(t, sizeof(t), "сейчас %d°", (int)(tcT + 0.5f));
     put(0, 10, t);
-    int left = 20 - (int)((millis() - tStab) / 1000);
-    if (left < 20) { snprintf(t, sizeof(t), "держит, ещё %d с", left); put(0, 20, t); }
-    else put(0, 20, "выхожу на точку");
+    int left = 10 - (int)((millis() - tStab) / 1000);
+    if (left < 10) { snprintf(t, sizeof(t), "ещё %d с", left); right(128, 10, t); }
+    put(0, 20, tcStep >= 2 && millis() / 2000 % 2 ? "Setup 1 с: закончить" : "Setup: взять сейчас");
   }
   show();
 }
@@ -1460,6 +1462,32 @@ void tcalStart() {
   go(M_TCAL);
 }
 
+void tcalAsk(int v) { tcAsk = true; tcVal = v; tone(PIN_BEEP, 2500, 300); tcalScreen(); }
+
+// Снято от двух до четырёх точек: недостающие продолжаем по прямой
+void tcalFinish() {
+  heatStop();
+  uint8_t n = tcStep;
+  // Наклон, °C на 0,1 мВ: прямая по точкам вместе с холодной (0 мВ, 25 °C)
+  float sx = 0, sy = 25, sxx = 0, sxy = 0;
+  for (uint8_t i = 0; i < n; i++) {
+    float x = tcPts[i], y = tcPts[i + 4];
+    sx += x;
+    sy += y;
+    sxx += x * x;
+    sxy += x * y;
+  }
+  float k = ((n + 1) * sxy - sx * sy) / ((n + 1) * sxx - sx * sx);
+  for (uint8_t i = n; i < 4; i++) {
+    tcPts[i] = tcPts[i - 1] + 1650;
+    tcPts[i + 4] = lroundf(tcPts[n + 3] + (tcPts[i] - tcPts[n - 1]) * k);
+  }
+  if (!tcalOk(tcPts)) { msg3("НЕ ПОДХОДИТ", "точки не по порядку", "калибровка прежняя"); go(M_TVIEW); return; }
+  if (!tcalSave(tcPts)) { fail("калибровка", "не записалась"); return; }
+  tviewScreen();
+  go(M_TVIEW);
+}
+
 void tcalLoop() {
   static uint32_t rep = 0, tScr = 0;
   static bool was[3];
@@ -1468,16 +1496,18 @@ void tcalLoop() {
     if (!inHand) { tmenuStart(0); return; } // поставили на стойку: калибровка прервана
     tStab = millis();
   }
-  if (evLong[MID]) { tmenuStart(0); return; }
+  if (evLong[MID]) { if (tcStep >= 2) tcalFinish(); else tmenuStart(0); return; }
   if (err) { heatStop(); go(M_MAIN); return; }     // причину покажет основной экран
   if (!inHand) return;
   int goal = (tcStep + 1) * 100;
   if (tcReady) heatStart(goal);
   if (tcNew) {
-    tcAvg += (tcMv - tcAvg) * 0.05f;        // около 2 с
+    // Смотрим на среднее за ~4 с: сами качания отсчёт не сбивают
+    if (fabsf(tcMv - tcAvg) > 500) tcAvg = tcMv;                    // разгон: догоняем сразу
+    tcAvg += (tcMv - tcAvg) * 0.025f;
     if (!tcAsk) {
-      if (fabsf(tcT - goal) > 4) { tStab = millis(); tcAvg = tcMv; }
-      else if (millis() - tStab > 20000) { tcAsk = true; tcVal = goal; tone(PIN_BEEP, 2500, 300); tcalScreen(); }
+      if (!fanReady() || fabsf(tcCalc(tcAvg) - goal) > 6 || fabsf(tcT - goal) > 15) tStab = millis();
+      else if (millis() - tStab > 10000) tcalAsk(goal);
     }
   }
   bool redraw = false;
@@ -1488,24 +1518,20 @@ void tcalLoop() {
     was[i] = stable[i];
     if (d && tcAsk) {
       tcVal += d;
-      if (tcVal < goal - 90) tcVal = goal - 90;
-      if (tcVal > goal + 150) tcVal = goal + 150;
+      if (tcVal < 40) tcVal = 40;
+      if (tcVal > 550) tcVal = 550;
       redraw = true;
     }
   }
-  if (evShort[MID] && tcAsk) {
+  if (evShort[MID] && !tcAsk) {             // не ждать: берём среднее за последние секунды
+    if (fanReady() && tcAvg > (tcStep ? tcPts[tcStep - 1] + 300 : 300)) tcalAsk(lroundf(tcCalc(tcAvg)));
+    else tone(PIN_BEEP, 1000, 60);
+  } else if (evShort[MID]) {
     tcPts[tcStep] = tcAvg + 0.5f;
     tcPts[tcStep + 4] = tcVal;
     tcAsk = false;
     tStab = millis();
-    if (++tcStep == 4) {
-      heatStop();
-      if (!tcalOk(tcPts)) { msg3("НЕ ПОДХОДИТ", "точки не по порядку", "калибровка прежняя"); go(M_TVIEW); return; }
-      if (!tcalSave(tcPts)) { fail("калибровка", "не записалась"); return; }
-      tviewScreen();
-      go(M_TVIEW);
-      return;
-    }
+    if (++tcStep == 4) { tcalFinish(); return; }
     redraw = true;
   }
   if (redraw || millis() - tScr > 400) { tScr = millis(); tcalScreen(); }
@@ -1645,7 +1671,7 @@ void tdefLoop() {
   if (evShort[DN]) dfSel = (dfSel + 1) % 3;
   else if (evShort[UP]) dfSel = (dfSel + 2) % 3;
   else if (evShort[MID]) {
-    if (dfSel == 2) { tmenuStart(4); return; }
+    if (dfSel == 2) { tmenuStart(5); return; }
     if (dfSel == 0) {
       if (!tcalSave(nullptr)) { fail("калибровка", "не записалась"); return; }
     } else {
@@ -1655,6 +1681,186 @@ void tdefLoop() {
     note = "готово";
   } else return;
   tdefScreen(note);
+}
+
+// ---------------------------------------------------------------- тест ПИД
+// Фен сам греет до 300 на обдуве 5, минуту держит и записывает качания, потом при постоянной
+// мощности добавляет 4 % и смотрит, насколько и как быстро выросла температура.
+// Итог: четыре экрана для фотографии
+const int PT_SET = 300, PT_N = 120, PT_STEP = 4;
+uint8_t ptPh = 0, ptPage = 0;               // 0 ждём снятия, 1 разгон, 2 держим, 3 ровная мощность, 4 ступень, 5 итог
+uint32_t ptT0 = 0, ptTs = 0;                // начало этапа, прошлая точка записи
+int8_t ptDev[PT_N];                         // отклонение, 0,25°
+uint8_t ptPow[PT_N];
+int16_t ptCur[80];                          // кривая после ступени, 0,1°
+int ptCnt = 0, ptCross = 0;
+bool ptReach = false, ptStepOk = false;
+float ptRise, ptOver, ptMin, ptMax, ptPwMin, ptPwMax, ptPwSum, ptNoise, ptPrev, ptPrev2, ptFan, ptCold, ptBase, ptK, ptTau, ptLag;
+uint32_t ptNum, ptCr1, ptCr2;
+int8_t ptSide;
+
+void ptPhase(uint8_t p) { ptPh = p; ptT0 = ptTs = millis(); ptCnt = 0; }
+
+void ptestScreen() {
+  char t[48];
+  clr();
+  if (ptPh < 5) {
+    static const char *const nm[5] = { "снимите фен", "разгон", "держу, смотрю", "ровная мощность", "добавил мощность" };
+    snprintf(t, sizeof(t), "ТЕСТ ПИД %d/4", ptPh);
+    put(0, -1, ptPh ? t : "ТЕСТ ПИД, 3 минуты");
+    put(0, 10, nm[ptPh]);
+    if (ptPh) {
+      snprintf(t, sizeof(t), "%d°  %d%%", (int)(tcT + 0.5f), (int)(duty + 0.5f));
+      put(0, 20, t);
+      snprintf(t, sizeof(t), "%u с", (unsigned)((millis() - ptT0) / 1000));
+      right(128, 20, t);
+    } else put(0, 20, "300°, обдув 5");
+  } else if (ptPage == 0) {
+    snprintf(t, sizeof(t), "P%u.%02u I%u.%03u D%u.%02u", par[P_KP] / 100, par[P_KP] % 100, par[P_KI] / 1000, par[P_KI] % 1000, par[P_KD] / 100, par[P_KD] % 100);
+    put(0, -1, t);
+    if (ptReach) snprintf(t, sizeof(t), "разгон %d с  %+d°", (int)ptRise, (int)lroundf(ptOver));
+    else snprintf(t, sizeof(t), "не дошёл: %d°", (int)tcT);
+    put(0, 10, t);
+    float per = ptCross > 1 ? (ptCr2 - ptCr1) * 0.002f / (ptCross - 1) : 0;
+    if (ptReach) snprintf(t, sizeof(t), "%+.1f %+.1f  %.1f с", ptMin, ptMax, per);
+    else t[0] = 0;
+    put(0, 20, t);
+    right(128, -1, "1/4");
+  } else if (ptPage == 1) {
+    snprintf(t, sizeof(t), "M %d%%  %d-%d", ptNum ? (int)lroundf(ptPwSum / ptNum) : 0, (int)ptPwMin, (int)ptPwMax);
+    put(0, -1, t);
+    snprintf(t, sizeof(t), "шум %.2f  вент %+d°", ptNum ? sqrtf(ptNoise / ptNum) : 0.0f, (int)lroundf(ptFan));
+    put(0, 10, t);
+    if (ptStepOk) snprintf(t, sizeof(t), "K %.1f T %.1f L %.1f", ptK, ptTau, ptLag);
+    else strcpy(t, "ступень не вышла");
+    put(0, 20, t);
+    right(128, -1, "2/4");
+  } else {                                  // графики за минуту, 0,5 с на точку
+    for (int i = 0; i < PT_N; i += 4) px(i, 16, true);
+    int py = -1;
+    for (int i = 0; i < ptCnt; i++) {
+      int y = ptPage == 2 ? 16 - ptDev[i] / 2 : 31 - ptPow[i] * 31 / 100;    // 8° или 100 % на экран
+      if (y < 0) y = 0;
+      if (y > 31) y = 31;
+      if (py < 0) py = y;
+      for (int k = y < py ? y : py; k <= (y > py ? y : py); k++) px(i, k, true);
+      py = y;
+    }
+    fill(120, 0, 1, 32, true);
+    for (int k = 0; k < 32; k += 8) px(122, k, true);
+    text(122, 10, ptPage == 2 ? "t" : "M", true, true);
+  }
+  show();
+}
+
+void ptestStart() {
+  WiFi.mode(WIFI_OFF);
+  inHand = digitalRead(PIN_STAND) == HIGH;
+  ptPage = 0;
+  ptReach = ptStepOk = false;
+  ptNum = 0;
+  ptCross = ptSide = 0;
+  ptOver = ptMin = ptMax = ptPwSum = ptPwMax = ptNoise = ptFan = 0;
+  ptPwMin = 100;
+  openDuty = -1;
+  ptPhase(0);
+  ptestScreen();
+  go(M_PTEST);
+}
+
+void ptestDone() {
+  heatStop();
+  openDuty = -1;
+  int keep = ptReach ? PT_N : 0;
+  ptPhase(5);
+  ptCnt = keep;
+  tone(PIN_BEEP, 2500, 300);
+  ptestScreen();
+}
+
+// По кривой после ступени: усиление, постоянная времени и задержка (точки 28 и 63 %)
+void ptCalc() {
+  if (ptCnt < 40) return;
+  float end = 0;
+  for (int i = ptCnt - 10; i < ptCnt; i++) end += ptCur[i] * 0.01f;
+  float dT = end - ptBase, a = -1, b = -1;
+  if (dT < 5) return;
+  for (int i = 1; i < ptCnt; i++) {
+    float y0 = i > 1 ? ptCur[i - 1] * 0.1f - ptBase : 0, y1 = ptCur[i] * 0.1f - ptBase;
+    if (a < 0 && y1 >= dT * 0.283f) a = (i + (y1 > y0 ? (dT * 0.283f - y0) / (y1 - y0) : 1)) * 0.5f;
+    if (b < 0 && y1 >= dT * 0.632f) { b = (i + (y1 > y0 ? (dT * 0.632f - y0) / (y1 - y0) : 1)) * 0.5f; break; }
+  }
+  if (a < 0 || b <= a) return;
+  ptK = dT / PT_STEP;
+  ptTau = 1.5f * (b - a);
+  ptLag = b - ptTau;
+  ptStepOk = true;
+}
+
+void ptestLoop() {
+  static uint32_t tScr = 0;
+  if (err) { heatStop(); openDuty = -1; go(M_MAIN); return; }
+  if (evLong[MID] || (ptPh == 5 && evShort[MID])) { openDuty = -1; tmenuStart(2); return; }
+  bool st = standChanged();
+  if (st) beepStand();
+  if (ptPh == 5) {
+    if (evShort[DN]) ptPage = (ptPage + 1) % 4;
+    else if (evShort[UP]) ptPage = (ptPage + 3) % 4;
+    else return;
+    ptestScreen();
+    return;
+  }
+  if (!inHand) {
+    if (st && ptPh) { openDuty = -1; tmenuStart(2); return; }      // поставили на стойку: тест прерван
+    if (millis() - tScr > 400) { tScr = millis(); ptestScreen(); }
+    return;
+  }
+  if (ptPh == 0) { ptCold = tcT; ptPhase(1); }
+  if (tcReady) heatStart(PT_SET);
+  uint32_t el = millis() - ptT0;
+  bool tick = millis() - ptTs >= 500;
+  if (tick) ptTs += 500;
+
+  if (ptPh == 1) {
+    if (!fanReady()) { ptFan = tcT - ptCold; ptTs = millis(); }     // сдвиг от вентилятора: нагрева ещё нет
+    else if (!ptReach) {
+      if (tcT >= PT_SET - 5) { ptReach = true; ptRise = (el - FAN_RAMP) * 0.001f; ptT0 = millis(); }
+      else if (el > 120000) { ptestDone(); return; }
+    } else {
+      if (tcT - PT_SET > ptOver) ptOver = tcT - PT_SET;
+      if (el > 40000) { ptPrev = ptPrev2 = tcT; ptMin = ptMax = tcT - PT_SET; ptPhase(2); }
+    }
+  } else if (ptPh == 2) {
+    if (tcNew) {
+      float e = tcT - PT_SET, n = tcT - 2 * ptPrev + ptPrev2;       // шум: излом между соседними замерами
+      ptPrev2 = ptPrev;
+      ptPrev = tcT;
+      ptNoise += n * n / 6;
+      ptNum++;
+      ptPwSum += duty;
+      if (e < ptMin) ptMin = e;
+      if (e > ptMax) ptMax = e;
+      if (duty < ptPwMin) ptPwMin = duty;
+      if (duty > ptPwMax) ptPwMax = duty;
+      int8_t s = e > 0.7f ? 1 : e < -0.7f ? -1 : ptSide;
+      if (ptSide && s != ptSide) { if (!ptCross++) ptCr1 = millis(); ptCr2 = millis(); }
+      ptSide = s;
+    }
+    if (tick && ptCnt < PT_N) {
+      float d = (tcT - PT_SET) * 4;
+      ptDev[ptCnt] = d > 127 ? 127 : d < -127 ? -127 : d;
+      ptPow[ptCnt++] = duty;
+    }
+    if (ptCnt == PT_N) { ptPhase(3); openDuty = ptPwSum / ptNum; ptBase = 0; }
+  } else if (ptPh == 3) {                   // 25 с ровной мощности, основа по последним 5 с
+    if (tick && el > 20000 && ptCnt < 10) { ptBase += tcT * 0.1f; ptCnt++; }
+    if (ptCnt == 10) { ptPhase(4); openDuty += PT_STEP; }
+  } else if (ptPh == 4) {
+    if (tick) ptCur[ptCnt++] = tcT * 10;
+    if (ptCnt == 80 || tcT > 430) { ptCalc(); ptestDone(); return; }
+  }
+  if (ptPh == 3 && tcT > 400) { ptestDone(); return; }
+  if (millis() - tScr > 400) { tScr = millis(); ptestScreen(); }
 }
 
 // ---------------------------------------------------------------- до какой температуры остывать
@@ -1678,7 +1884,7 @@ void tcoolLoop() {
   if (evShort[MID] || evLong[MID]) {
     int old = par[P_COOLT];
     par[P_COOLT] = clVal;
-    if (clVal == old || parSave()) tmenuStart(2);
+    if (clVal == old || parSave()) tmenuStart(3);
     else { par[P_COOLT] = old; fail("остывание", "не записалось"); }
     return;
   }
@@ -1698,14 +1904,15 @@ void tcoolLoop() {
 }
 
 void tmenuLoop() {
-  if (evShort[DN]) tmSel = (tmSel + 1) % 6;
-  else if (evShort[UP]) tmSel = (tmSel + 5) % 6;
+  if (evShort[DN]) tmSel = (tmSel + 1) % 7;
+  else if (evShort[UP]) tmSel = (tmSel + 6) % 7;
   else if (evShort[MID]) {
     if (tmSel == 0) { tcalStart(); return; }
     if (tmSel == 1) { pidStart(); return; }
-    if (tmSel == 2) { clVal = par[P_COOLT]; tcoolScreen(); go(M_TCOOL); return; }
-    if (tmSel == 3) { tviewScreen(); go(M_TVIEW); return; }
-    if (tmSel == 4) { dfSel = 0; tdefScreen(""); go(M_TDEF); return; }
+    if (tmSel == 2) { ptestStart(); return; }
+    if (tmSel == 3) { clVal = par[P_COOLT]; tcoolScreen(); go(M_TCOOL); return; }
+    if (tmSel == 4) { tviewScreen(); go(M_TVIEW); return; }
+    if (tmSel == 5) { dfSel = 0; tdefScreen(""); go(M_TDEF); return; }
     menuScreen(menuSel);
     go(M_MENU);
     return;
@@ -1874,7 +2081,7 @@ void readyLoop() {
     note--;
     tNote = millis() + 130;
   }
-  if (!heating || mode == M_TCAL) { doneSet = 0; note = 0; tIn = millis(); return; }
+  if (!heating || mode == M_TCAL || mode == M_PTEST) { doneSet = 0; note = 0; tIn = millis(); return; }
   if (!fanReady() || fabsf(tcT - heatSet) > 5 || doneSet == heatSet) { tIn = millis(); return; }
   if (millis() - tIn < 3000) return;
   doneSet = heatSet;
@@ -2065,7 +2272,7 @@ void loop() {
   tcLoop();
   if (tcNew) heatChecks();
   // Перегрев или пробитый симистор в сервисном меню: бросаем всё и показываем
-  if ((err == E_HOT || err == E_STUCK) && mode != M_BOOT && mode != M_MAIN && mode != M_TCAL && mode != M_TPID && mode != M_MSG && mode != M_RESTART && mode != M_HALT) {
+  if ((err == E_HOT || err == E_STUCK) && mode != M_BOOT && mode != M_MAIN && mode != M_TCAL && mode != M_TPID && mode != M_PTEST && mode != M_MSG && mode != M_RESTART && mode != M_HALT) {
     waitStand = inHand;
     go(M_MAIN);
   }
@@ -2082,15 +2289,16 @@ void loop() {
     case M_FVIEW: viewLoop(); break;
     case M_FAN: calLoop(); break;
     case M_TMENU: tmenuLoop(); break;
-    case M_TVIEW: if (evShort[MID] || evLong[MID] || evShort[DN] || evShort[UP]) tmenuStart(3); break;
+    case M_TVIEW: if (evShort[MID] || evLong[MID] || evShort[DN] || evShort[UP]) tmenuStart(4); break;
     case M_TCAL: tcalLoop(); break;
     case M_TPID: pidLoop(); break;
     case M_TDEF: tdefLoop(); break;
     case M_TCOOL: tcoolLoop(); break;
+    case M_PTEST: ptestLoop(); break;
     case M_RESTART: restartLoop(); break;
   }
-  if (mode != M_MAIN && mode != M_TCAL && mode != M_TPID) heatStop();      // во всех остальных режимах не греем
-  if ((mode == M_MAIN || mode == M_TCAL || mode == M_TPID) && clockBad()) {
+  if (mode != M_MAIN && mode != M_TCAL && mode != M_TPID && mode != M_PTEST) heatStop();      // во всех остальных режимах не греем
+  if ((mode == M_MAIN || mode == M_TCAL || mode == M_TPID || mode == M_PTEST) && clockBad()) {
     heatStop();
     errSet(E_CLOCK);
     msgRestart("СБОЙ ТАКТА", "перезапускаюсь", "", 1500);
@@ -2099,6 +2307,6 @@ void loop() {
   beepsLoop();
   readyLoop();
   // Греем: своя ступень. Калибруем температуру: ступень 5. Остываем: всегда 10
-  fanRun(mode == M_FAN ? calBits : heating ? fanTab[mode == M_TCAL ? 5 : mode == M_TPID ? pidFan() : fanWork()] : blow ? fanTab[10] : 0);
+  fanRun(mode == M_FAN ? calBits : heating ? fanTab[mode == M_TCAL || mode == M_PTEST ? 5 : mode == M_TPID ? pidFan() : fanWork()] : blow ? fanTab[10] : 0);
   heatLoop();
 }
